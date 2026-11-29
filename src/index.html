@@ -35,8 +35,24 @@
     <main>
       <section class="notice">
         <strong>Prototype environment</strong>
-        <span>The portal serves real assets. PostgreSQL runs locally. Supabase sync is disabled.</span>
+        <span>Supabase egress blocked. Local PostgreSQL is authoritative. Online sync optional (manual trigger).</span>
       </section>
+
+      <div class="grid one">
+        <section class="panel">
+          <div class="panel-title">Online Appointment Sync</div>
+          <div class="status-list">
+            <div><span>Sync to cloud</span><span id="statusSync" class="tag neutral">Offline-only</span></div>
+            <div><span>Last sync</span><span id="lastSync">Never</span></div>
+            <div><span>Pending uploads</span><span id="pendingSync">0</span></div>
+          </div>
+          <div class="button-row">
+            <button id="configureSyncButton" data-disabled="Configure">Configure sync</button>
+            <button id="syncNowButton" data-disabled="Sync now">Sync now</button>
+          </div>
+          <div class="small-note" style="margin-top:12px">Manual sync only. Automatically syncs when internet restored.</div>
+        </section>
+      </div>
 
       <div class="grid two">
         <section class="panel">

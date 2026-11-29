@@ -237,6 +237,14 @@ ipcMain.handle('gdrive:config', async () => {
   return JSON.parse(fs.readFileSync(configPath, 'utf8'));
 });
 
+// Online appointment sync
+ipcMain.handle('sync:status', () => manager.getSyncStatus());
+ipcMain.handle('sync:configure', async (_event, endpoint, token) => {
+  return manager.configureSync(endpoint, token);
+});
+ipcMain.handle('sync:now', () => manager.syncAppointments());
+ipcMain.handle('sync:pending', () => manager.getPendingAppointments());
+
 // Seed data
 ipcMain.handle('database:seed', async (_event, backupFile) => {
   const seedScript = path.join(__dirname, '..', '..', 'obgyne-supabase', 'scripts', 'seed-backup.mjs');

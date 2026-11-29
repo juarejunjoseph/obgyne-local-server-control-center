@@ -31,5 +31,10 @@ contextBridge.exposeInMainWorld('controlCenter', {
   // Firewall
   getFirewallStatus: () => ipcRenderer.invoke('firewall:status'),
   // Prototype notice
-  prototypeNotice: action => ipcRenderer.invoke('prototype:notice', action)
+  prototypeNotice: action => ipcRenderer.invoke('prototype:notice', action),
+  // Online appointment sync
+  getSyncStatus: () => ipcRenderer.invoke('sync:status'),
+  configureSync: (endpoint, token) => ipcRenderer.invoke('sync:configure', endpoint, token),
+  syncNow: () => ipcRenderer.invoke('sync:now'),
+  getPendingAppointments: () => ipcRenderer.invoke('sync:pending')
 });

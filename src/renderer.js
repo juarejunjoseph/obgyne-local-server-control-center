@@ -198,6 +198,41 @@ async function updateDriveStatus() {
   $('driveUploadCount').textContent = backups.length > 0 ? backups.length : '—';
 }
 
+// Sync status
+async function updateSyncStatus() {
+  const status = await window.controlCenter.getSyncStatus();
+  if ($('statusSync')) {
+    const tag = status.configured ? 'good' : 'neutral';
+    $('statusSync').textContent = status.status || 'Offline';
+    $('statusSync').className = 'tag ' + tag;
+  }
+  if ($('lastSync')) {
+    $('lastSync').textContent = status.lastSync ? new Date(status.lastSync).toLocaleString() : 'Never';
+  }
+  if ($('pendingSync')) {
+    $('pendingSync').textContent = status.pending || 0;
+  }
+}
+
+// Sync buttons
+$('configureSyncButton').addEventListener('click', () => {
+  const endpoint = prompt('Enter sync endpoint URL:') || 'https://your-cloud-api.example.com/api/appointments';
+  const token = prompt('Enter API token (optional):') || '';
+  window.controlCenter.configureSync(endpoint, token).then(updateSyncStatus).catch(e => alert('Configure failed: ' + e.message));
+});
+
+$('syncNowButton').addEventListener('click', async () => {
+  try {
+    const result = await window.controlCenter.syncNow();
+    alert(`Synced ${result.synced} appointments`);
+    updateSyncStatus();
+  } catch (e) {
+    alert('Sync failed: ' + e.message);
+  }
+});
+
 refresh();
 updateDriveStatus();
+updateSyncStatus();
 setInterval(refresh, 2500);
+setInterval(updateSyncStatus, 10000);

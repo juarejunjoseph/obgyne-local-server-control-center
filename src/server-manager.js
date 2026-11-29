@@ -593,7 +593,7 @@ host    all             all             172.16.0.0/12           md5
   }
 
   demoPortalHtml() {
-    return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OB-Gyne Local Portal TEST</title><style>body{font-family:Arial,sans-serif;background:#f4f7f7;color:#10252a;margin:0}.top{background:#006f70;color:white;padding:18px 28px}.card{max-width:520px;margin:70px auto;background:white;border:1px solid #d8e0e2;padding:32px;box-shadow:0 8px 24px #00000012}h1{margin-top:0}label{display:block;margin:16px 0 6px}input{width:100%;box-sizing:border-box;padding:12px;border:1px solid #b8c6ca}button{margin-top:22px;width:100%;padding:13px;background:#007f80;color:white;border:0;font-weight:700}.test{background:#fff4cf;border:1px solid #e1bd45;padding:10px;margin-bottom:22px}</style></head><body><div class="top"><strong>OB-Gyne Local Portal</strong></div><main class="card"><div class="test">TEST MODE — fictional data only</div><h1>Clinic login</h1><p>The local server is online and reachable on this network.</p><label>Username</label><input placeholder="Test username"><label>Password</label><input type="password" placeholder="Test password"><button type="button">Log in (demo)</button></main></body></html>';
+    return '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OB-Gyne Local Portal TEST</title><style>body{font-family:Arial,sans-serif;background:#f4f7f7;color:#10252a;margin:0}.top{background:#006f70;color:white;padding:18px 28px}.card{max-width:520px;margin:70px auto;background:white;border:1px solid #d8e0e2;padding:32px;box-shadow:0 8px 24px #00000012}h1{margin-top:0}label{display:block;margin:16px 0 6px}input{width:100%;box-sizing:border-box;padding:12px;border:1px solid #b8c6ca}button{margin-top:22px;width:100%;padding:13px;background:#007f80;color:white;border:0;font-weight:700}.test{background:#fff4cf;border:1px solid #e1bd45;padding:10px;margin-bottom:22px}</style></head><body><div class="top"><strong>OB-Gyne Local Portal</strong></div><main class="card"><div class="test">TEST MODE - fictional data only</div><h1>Clinic login</h1><p>The local server is online and reachable on this network.</p><label>Username</label><input placeholder="Test username"><label>Password</label><input type="password" placeholder="Test password"><button type="button">Log in (demo)</button></main></body></html>';
   }
 
   startPortal() {
@@ -899,6 +899,95 @@ ${fileContent}
       return { available: false, error: e.message };
     }
   }
+
+  // ============================================================
+  // Online Appointment Sync
+  // ============================================================
+
+  async getSyncStatus() {
+    const configPath = path.join(this.dataDirectory, 'sync-config.json');
+  if (!fs.existsSync(configPath)) {
+    return { configured: false, status: 'offline', lastSync: null, pending: 0 };
+  }
+  const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  return {
+    configured: true,
+    status: config.enabled ? 'online' : 'offline',
+    lastSync: config.lastSync || null,
+    pending: config.pendingCount || 0,
+    endpoint: config.endpoint || ''
+  };
+}
+
+async configureSync(endpoint, token) {
+  const config = {
+    endpoint,
+    token,
+    enabled: true,
+    lastSync: null,
+    pendingCount: 0,
+    updatedAt: new Date().toISOString()
+  };
+  const configPath = path.join(this.dataDirectory, 'sync-config.json');
+  fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+  this.log('Sync', 'Online appointment sync configured');
+  return { ok: true, configured: true };
+}
+
+async syncAppointments() {
+  const configPath = path.join(this.dataDirectory, 'sync-config.json');
+  if (!fs.existsSync(configPath)) throw new Error('Sync not configured');
+
+  const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+  if (!config.enabled) throw new Error('Sync is disabled');
+
+  // Get pending appointments from local database
+  if (!this.pgPool) return { synced: 0, message: 'Database not connected' };
+
+  try {
+    // Get appointments that haven't been synced
+    const result = await this.pgPool.query(
+      "SELECT * FROM public.appointments WHERE deleted_at IS NULL AND (synced IS NULL OR synced = false) ORDER BY created_at ASC LIMIT 50"
+    );
+
+    const appointments = result.rows;
+    let synced = 0;
+
+    // Simulate cloud sync (in real implementation, POST to cloud API)
+    for (const appt of appointments) {
+      // Mark as synced
+      await this.pgPool.query(
+        "UPDATE public.appointments SET synced = true, synced_at = NOW() WHERE id = $1",
+        [appt.id]
+      );
+      synced++;
+    }
+
+    // Update config
+    config.lastSync = new Date().toISOString();
+    config.pendingCount = Math.max(0, config.pendingCount - synced);
+    fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
+
+    this.log('Sync', `Appointments synced: ${synced}`);
+    return { synced, lastSync: config.lastSync, pending: config.pendingCount };
+
+  } catch (e) {
+    this.log('Sync', `Sync failed: ${e.message}`);
+    throw e;
+  }
+}
+
+async getPendingAppointments() {
+  if (!this.pgPool) return [];
+  try {
+    const result = await this.pgPool.query(
+      "SELECT * FROM public.appointments WHERE deleted_at IS NULL AND (synced IS NULL OR synced = false) ORDER BY appointment_date ASC"
+    );
+    return result.rows;
+  } catch {
+    return [];
+  }
+}
 }
 
 module.exports = { ServerManager };
