@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>OB-Gyne Server Control Center</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="renderer.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="masthead-inner">
+      <div><p class="brand">OB-GYNE CLINIC</p><h1>Server Control Center</h1><p class="host-line" id="host-name"></p></div>
+      <span id="server-badge" class="badge" data-state="offline">Checking server</span>
+    </div>
+  </header>
+  <main>
+    <p class="pilot-note">Local test edition · Use fictional records on a private network.</p>
+    <p id="notice" role="status" aria-live="polite" hidden></p>
+    <p id="startup-error" class="error" role="alert" hidden></p>
+    <section class="panel connection" aria-labelledby="connection-title">
+      <div class="panel-heading"><div><h2 id="connection-title">Clinic access</h2><p id="database-status">Checking PostgreSQL…</p></div><div class="actions"><button id="start" disabled>Start server</button><button id="stop" disabled>Stop server</button><button id="open" class="primary" disabled>Open clinic</button></div></div>
+      <div class="address-block"><h3>On this computer</h3><ul class="address-list" id="local-address"></ul></div>
+      <div class="address-block"><h3>On another computer</h3><p>Join the same private Wi-Fi and open the address for your network.</p><ul class="address-list" id="network-addresses"></ul></div>
+    </section>
+    <div class="sections">
+      <section class="panel" aria-labelledby="devices-title">
+        <div class="panel-heading"><div><h2 id="devices-title">Connected staff and doctors</h2><p>Active clinic sessions</p></div></div>
+        <ul id="devices" class="rows"></ul>
+      </section>
+      <section class="panel" aria-labelledby="backup-title">
+        <div class="panel-heading"><div><h2 id="backup-title">Local database backups</h2><p>Save a PostgreSQL backup to an encrypted drive. Restore from a backup made by this Control Center.</p></div></div>
+        <div class="actions"><button id="backup" disabled>Save backup</button><button id="restore" disabled>Restore backup</button></div>
+      </section>
+    </div>
+    <section class="panel" aria-labelledby="accounts-title">
+      <div class="panel-heading"><div><h2 id="accounts-title">Clinic accounts</h2><p>Create separate logins for the doctor and secretary.</p></div></div>
+      <ul id="accounts" class="rows"></ul>
+      <form id="account-form" class="form-grid" autocomplete="off">
+        <label>Full name<input name="name" required maxlength="100"></label>
+        <label>Username<input name="username" required maxlength="48" autocapitalize="none" spellcheck="false"></label>
+        <label>Role<select name="role"><option value="administrator">Doctor / administrator</option><option value="staff">Secretary / staff</option></select></label>
+        <label>Password<input name="password" type="password" required minlength="12" maxlength="200" autocomplete="new-password"></label>
+        <button id="create-account" class="primary" disabled>Create account</button>
+      </form>
+      <form id="password-form" class="form-grid" hidden>
+        <label>Account<input name="username" readonly required></label>
+        <label>New password<input name="password" type="password" required minlength="12" maxlength="200" autocomplete="new-password"></label>
+        <button id="update-password" class="primary" disabled>Update password</button>
+        <button id="cancel-password" type="button">Cancel</button>
+      </form>
+    </section>
+    <section class="panel" aria-labelledby="sql-import-title">
+      <div class="panel-heading"><div><h2 id="sql-import-title">Import existing clinic records</h2><p>Select your combined Supabase SQL export or the five individual table exports. Import is available only when the local clinic database is empty.</p></div></div>
+      <div class="actions"><button id="sql-select" disabled>Select SQL backup</button></div>
+      <div class="preview" id="sql-preview" hidden>
+        <h3>SQL import preview</h3><p>Review the counts below. The Control Center saves a recovery backup before importing. Your clinic accounts stay in place.</p>
+        <ul id="sql-counts" class="rows"></ul>
+        <p id="sql-diagnostics"></p>
+        <div class="actions"><button id="sql-cancel">Cancel</button><button id="sql-apply" class="primary" disabled>Import previewed records</button></div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="updates-title">
+      <div class="panel-heading"><div><h2 id="updates-title">Software updates</h2><p>Update this Control Center and its bundled clinic app from a published GitHub release. Pushing code alone does not publish an installer.</p></div></div>
+      <dl class="stats"><div><dt>Installed Control Center</dt><dd id="update-current">—</dd></div><div><dt>Installed clinic app</dt><dd id="update-clinic">—</dd></div><div><dt>Available Control Center</dt><dd id="update-available">—</dd></div><div><dt>Last checked</dt><dd id="update-last-checked">—</dd></div></dl>
+      <p id="update-status" role="status" aria-live="polite">Loading update settings…</p>
+      <progress id="update-progress" max="100" value="0" aria-label="Installer download progress" hidden></progress>
+      <p class="error" id="update-error" role="alert" hidden></p>
+      <form id="update-form" class="form-grid" autocomplete="off">
+        <label>GitHub owner<input name="owner" required value="juarejunjoseph" maxlength="100" autocapitalize="none" spellcheck="false"></label>
+        <label>Repository<input name="repo" required value="obgyne-local-server-control-center" maxlength="100" autocapitalize="none" spellcheck="false"></label>
+        <label>GitHub token (optional, read-only access)<input name="token" type="password" maxlength="1000" autocomplete="new-password" placeholder="For a private release repository"></label>
+        <label class="check"><input name="clearToken" type="checkbox" disabled> Remove saved token</label>
+        <label class="check"><input name="checkOnStartup" type="checkbox" checked> Check for updates when this app opens</label>
+        <button id="update-save" type="submit" disabled>Save update settings</button>
+      </form>
+      <p class="description">A supplied token is encrypted on this computer and is never shown again. Use a token with read-only access to this repository. Software updates work independently of Supabase backup settings.</p>
+      <p class="description">The update feed is ready only after a Windows installer release and its update metadata have been published to the selected repository.</p>
+      <div class="actions cloud-actions"><button id="update-check" disabled>Check for updates</button><button id="update-download" disabled>Download update</button><button id="update-install" class="primary" disabled>Back up and install</button></div>
+      <p class="description">Your local database and clinic settings are preserved. Installing first saves a recovery backup, then closes this Control Center to run the installer. Installation starts only after you confirm that every user has saved their work and closed the clinic.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="cloud-title">
+      <div class="panel-heading"><div><h2 id="cloud-title">Supabase backup</h2><p>Upload local changes after clinic. Install the backup SQL in a dedicated Supabase test project before connecting.</p></div></div>
+      <dl class="stats"><div><dt>Pending</dt><dd id="pending">—</dd></div><div><dt>Conflicts</dt><dd id="conflicts">—</dd></div><div><dt>Last confirmed upload</dt><dd id="last-upload">—</dd></div><div><dt>Last cloud restore</dt><dd id="last-download">—</dd></div></dl>
+      <p class="error" id="cloud-error" role="alert" hidden></p>
+      <form id="cloud-form" class="form-grid" autocomplete="off">
+        <label>Project URL<input name="projectUrl" type="url" placeholder="https://yourproject.supabase.co" spellcheck="false"></label>
+        <label>Server API credential<input name="apiKey" type="password" autocomplete="new-password"></label>
+        <label>Upload mode<select name="mode"><option value="manual">Manual at clinic close</option><option value="schedule">Daily schedule</option></select></label>
+        <label>Schedule time (Manila)<input name="scheduleTime" type="time" value="17:00" required></label>
+        <label class="check"><input name="clearKey" type="checkbox"> Clear stored credential</label>
+        <button id="save-settings" class="primary" disabled>Save backup settings</button>
+      </form>
+      <div class="actions cloud-actions"><button id="cloud-check" disabled>Test connection</button><button id="upload" disabled>Upload pending changes</button><button id="preview" disabled>Preview cloud restore</button></div>
+      <div class="preview" id="download-preview" hidden>
+        <h3>Cloud restore preview</h3><p>Check the record counts before restoring into an empty local clinic database.</p>
+        <ul id="preview-counts" class="rows"></ul>
+        <div class="actions"><button id="cancel-preview">Cancel</button><button id="apply" class="primary" disabled>Restore previewed records</button></div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

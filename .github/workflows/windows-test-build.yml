@@ -1,20 +1,26 @@
-name: Build Windows test installer
+name: Windows test installer (manual)
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - testing/electron-prototype
+    inputs:
+      postgres_archive_url:
+        description: EDB PostgreSQL 17.12-2 Windows x64 ZIP (pinned SHA-256 is enforced)
+        required: true
+        default: https://get.enterprisedb.com/postgresql/postgresql-17.12-2-windows-x64-binaries.zip
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  build:
+  build-windows-test:
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -22,21 +28,80 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Install dependencies
+      - name: Install locked dependencies
         run: npm ci
 
-      - name: Run automated tests
+      - name: Stage pinned PostgreSQL Windows runtime
+        shell: pwsh
+        env:
+          POSTGRES_ARCHIVE_URL: ${{ inputs.postgres_archive_url }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $uri = [Uri]$env:POSTGRES_ARCHIVE_URL
+          if ($uri.Scheme -ne 'https' -or $uri.Host -ne 'get.enterprisedb.com') {
+            throw 'Use the HTTPS EDB download host for the pinned runtime.'
+          }
+          $script = Get-Content 'build/stage-postgres.sh' -Raw
+          $expected = [regex]::Match($script, '(?m)^expected=([0-9a-f]{64})\r?$').Groups[1].Value
+          if (-not $expected) { throw 'The runtime staging script has no pinned SHA-256.' }
+          $archive = Join-Path $env:RUNNER_TEMP 'postgresql-windows-x64.zip'
+          Invoke-WebRequest -Uri $uri -OutFile $archive
+          $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw 'PostgreSQL archive checksum mismatch.' }
+          $scratch = Join-Path $env:RUNNER_TEMP 'postgresql-extracted'
+          Expand-Archive -LiteralPath $archive -DestinationPath $scratch
+          $source = Join-Path $scratch 'pgsql'
+          $keepTools = @('postgres.exe', 'initdb.exe', 'pg_ctl.exe', 'pg_dump.exe', 'pg_restore.exe', 'pg_isready.exe', 'psql.exe')
+          Get-ChildItem (Join-Path $source 'bin') -File | Where-Object {
+            ($_.Name -notin $keepTools -and $_.Extension -ne '.dll') -or $_.Name -like 'wx*.dll' -or $_.Name -eq 'testplug.dll'
+          } | Remove-Item -Force
+          $destination = 'runtime/postgres'
+          if (Test-Path $destination) { Remove-Item $destination -Recurse -Force }
+          New-Item -ItemType Directory -Path $destination -Force | Out-Null
+          foreach ($item in @('bin', 'lib', 'share', 'server_license.txt', 'commandlinetools_3rd_party_licenses.txt')) {
+            Copy-Item (Join-Path $source $item) -Destination $destination -Recurse
+          }
+          node build/check-runtime.cjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Run tests
         run: npm test
 
-      - name: Build Windows x64 installer
+      - name: Build Windows NSIS installer without publishing
         run: npm run dist:win
 
-      - name: Upload test installer
+      - name: Verify prepared release assets
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content 'package.json' -Raw | ConvertFrom-Json).version
+          if ($version -notmatch '-test(?:\.|$)') { throw 'This workflow is for the test channel.' }
+          $installer = "OB-Gyne-Control-Center-Local-Test-$version-Setup.exe"
+          # npm run dist:win already prepares both manifests and SHA256SUMS.txt.
+          $names = @($installer, "$installer.blockmap", 'test.yml', 'latest.yml')
+          $expectedLines = foreach ($name in $names) {
+            $file = Join-Path 'dist' $name
+            if (-not (Test-Path $file -PathType Leaf)) { throw "Missing expected release asset: $name" }
+            $hash = (Get-FileHash -Algorithm SHA256 $file).Hash.ToLowerInvariant()
+            "$hash  $name"
+          }
+          if ((Get-FileHash 'dist/test.yml').Hash -ne (Get-FileHash 'dist/latest.yml').Hash) {
+            throw 'Public and private update manifests must be identical.'
+          }
+          $actualLines = @(Get-Content 'dist/SHA256SUMS.txt')
+          if ($actualLines.Count -ne $expectedLines.Count -or (Compare-Object $expectedLines $actualLines)) {
+            throw 'Prepared release asset checksums do not match.'
+          }
+
+      - name: Upload selected test-build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: OB-Gyne-Server-Control-Center-TEST-Windows-x64
+          name: obgyne-windows-test-installer-${{ github.run_number }}
           path: |
-            dist/*Setup.exe
-            dist/*.blockmap
+            dist/*-Setup.exe
+            dist/*-Setup.exe.blockmap
+            dist/test.yml
+            dist/latest.yml
+            dist/SHA256SUMS.txt
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 7

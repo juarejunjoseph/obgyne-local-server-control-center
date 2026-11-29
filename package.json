@@ -1,45 +1,60 @@
 {
-  "name": "obgyne-local-server-control-center",
-  "version": "0.1.0-test",
+  "name": "obgyne-windows-local-test",
+  "version": "0.3.1-test",
   "private": true,
-  "author": "Jun Joseph Juare",
-  "description": "Test prototype for the OB-Gyne Local Server Control Center",
-  "main": "src/main.js",
+  "author": "OB-Gyne Clinic",
+  "description": "OB-Gyne clinic server and control center for Windows testing",
+  "main": "desktop/main.cjs",
   "scripts": {
     "start": "electron .",
-    "test": "node --test",
-    "pack": "electron-builder --dir",
-    "dist:win": "electron-builder --win nsis --x64",
-    "dist:mac": "electron-builder --mac dmg"
+    "test": "node --test tests/*.test.cjs",
+    "dist:win": "node build/check-runtime.cjs && electron-builder --win nsis --x64 --publish never && node build/update-assets.cjs"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.3",
+    "pg": "8.23.1"
   },
   "devDependencies": {
-    "electron": "^39.2.4",
-    "electron-builder": "^26.0.12"
+    "electron": "39.8.10",
+    "electron-builder": "26.18.0"
   },
   "build": {
-    "appId": "ph.obgyne.localserver.controlcenter",
-    "productName": "OB-Gyne Server Control Center TEST",
+    "appId": "ph.obgyne.clinic.localtest",
+    "productName": "OB-Gyne Server Control Center Local Test",
     "asar": true,
-    "directories": {
-      "output": "dist"
+    "publish": {
+      "provider": "github",
+      "owner": "juarejunjoseph",
+      "repo": "obgyne-local-server-control-center",
+      "channel": "test",
+      "releaseType": "prerelease"
     },
+    "directories": {"output": "dist"},
     "files": [
-      "src/**/*",
+      "desktop/**/*",
+      "backend/**/*.cjs",
+      "backend/**/*.sql",
+      "clinic/**/*",
+      "cloud/**/*.cjs",
+      "cloud/**/*.sql",
+      "docs/**/*",
       "package.json",
       "README.md"
     ],
+    "extraResources": [{"from": "runtime/postgres", "to": "postgres"}],
     "win": {
       "target": "nsis",
-      "artifactName": "OB-Gyne-Server-Control-Center-TEST-${version}-Setup.${ext}"
+      "artifactName": "OB-Gyne-Control-Center-Local-Test-${version}-Setup.${ext}",
+      "signAndEditExecutable": false
     },
     "nsis": {
       "oneClick": false,
+      "perMachine": true,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
-      "createStartMenuShortcut": true
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false,
+      "include": "build/installer.nsh"
     }
-  },
-  "allowScripts": {
-    "electron@39.8.10": true
   }
 }

@@ -1,5 +1,5 @@
 node_modules/
+runtime/
 dist/
-backups/
+*.dump
 *.log
-.DS_Store

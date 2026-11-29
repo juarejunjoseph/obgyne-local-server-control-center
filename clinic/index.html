@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <base href="/clinic/" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OB-Gyne Patient Management Portal</title>
+  <link rel="icon" type="image/png" sizes="32x32" href="assets/icon-32.png" />
+  <link rel="apple-touch-icon" href="assets/icon-192.png" />
+  <meta name="theme-color" content="#0f766e" />
+  <link rel="stylesheet" href="styles.css?v=local-1" />
+  <link rel="stylesheet" href="inventory.css?v=local-1" />
+  <link rel="stylesheet" href="dispensing.css?v=local-1" />
+</head>
+<body>
+  <div id="app"></div>
+
+  <script>
+    window.addEventListener('error', function (event) {
+      var root = document.getElementById('app');
+      if (root && !root.innerHTML.trim()) {
+        root.innerHTML = '<div style="padding:24px;font-family:Arial,sans-serif"><h2>Application startup error</h2><p>Please refresh the page. If this remains visible, replace all project files with the same version.</p><pre style="white-space:pre-wrap;background:#f3f4f6;padding:12px;border:1px solid #d1d5db">' + String(event.message || 'Unknown error').replace(/[&<>]/g, function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c];}) + '</pre></div>';
+      }
+    });
+  </script>
+  <script src="storage.js?v=local-1"></script>
+  <script src="inventory.js?v=local-1"></script>
+  <script src="dispensing.js?v=local-1"></script>
+  <script src="local-clinic.js?v=local-1"></script>
+  <script src="app.js?v=local-1"></script>
+</body>
+</html>
