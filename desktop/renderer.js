@@ -71,7 +71,7 @@ function refreshButtons() {
     byId(name).disabled = Boolean(busy || !local.running);
   }
   byId('save-settings').disabled = Boolean(busy);
-  for (const name of ['cloud-check', 'upload', 'preview']) {
+  for (const name of ['cloud-check', 'upload']) {
     byId(name).disabled = Boolean(busy || !local.running || !cloud.projectUrl || !cloud.hasKey);
   }
   byId('apply').disabled = Boolean(busy || !local.running || !restoring?.canApply);

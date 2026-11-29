@@ -23,6 +23,9 @@ async function finalizeUpdateAssets(projectRoot) {
   if (manifestName !== 'latest.yml') await fs.copyFile(path.join(dist, manifestName), path.join(dist, 'latest.yml'));
   assets.push(manifestName);
   if (manifestName !== 'latest.yml') assets.push('latest.yml');
+  const sqlName = 'direct-clinic-tables.sql';
+  await fs.copyFile(path.join(projectRoot, 'cloud', sqlName), path.join(dist, sqlName));
+  assets.push(sqlName);
   const hashes = [];
   for (const name of assets) {
     const hash = createHash('sha256').update(await fs.readFile(path.join(dist, name))).digest('hex');

@@ -1,6 +1,7 @@
 'use strict';
 
-const {randomUUID} = require('node:crypto');
+const {clinicOperations} = require('./clinic-mapping.cjs');
+const {randomUUID, createHash} = require('node:crypto');
 const {readFileSync} = require('node:fs');
 const path = require('node:path');
 const {inventoryIds, normalizeRecord: normalizeClinicRecord} = require('../backend/database.cjs');
@@ -87,7 +88,8 @@ function uploadEvents(rows) {
       record_type: row.record_type,
       record_id: row.record_id,
       operation: row.operation,
-      data: row.operation === 'delete' ? null : row.payload,
+      data: row.payload,
+      payload_hash: createHash('sha256').update(JSON.stringify(row.payload)).digest('hex'),
       expected_version: row.expected_version
     };
     bytes += Buffer.byteLength(JSON.stringify(event)) + 1;
@@ -208,23 +210,35 @@ function createCloudSync({pool, importRecords, normalizeRecord = normalizeClinic
     }
   }
 
-  async function checkConnection(settings) {
-    const config = cloudConfig(settings);
-    const page = await backupPage(fetchImpl, config, null, '0', 0);
-    return {ok: true, empty: verifyPage(page) === 0n, revision: page.revision};
+  async function clinicStatus(config) {
+    const result = await cloudRequest(fetchImpl, config, 'rpc/obgyne_clinic_sync_status', {});
+    if (result?.mode !== 'clinic_tables') throw new Error('Install direct-clinic-tables.sql in this Supabase project before uploading.');
+    parseRevision(result.revision);
+    return result;
   }
-
+  async function checkConnection(settings) {
+    const result = await clinicStatus(cloudConfig(settings));
+    return {ok:true,empty:result.revision === '0',revision:result.revision,mode:result.mode};
+  }
   async function confirmBackupTarget(client, config, state) {
-    if (state.projectUrl === config.projectUrl) return;
-    if (state.projectUrl) {
-      throw new Error('This local database is linked to a different Supabase backup project.');
-    }
-    const page = await backupPage(fetchImpl, config, null, '0', 0);
-    const revision = verifyPage(page);
-    if (revision !== 0n) {
-      throw new Error('This backup project already contains records. Restore it into a fresh local database or use an empty backup project.');
-    }
+    if (state.projectUrl && state.projectUrl !== config.projectUrl) throw new Error('This local database is linked to a different Supabase project.');
+    await clinicStatus(config);
     await client.query('UPDATE clinic_cloud_state SET project_url = $1 WHERE singleton', [config.projectUrl]);
+    await client.query('BEGIN');
+    try {
+      const seeded = await client.query('SELECT direct_tables_seeded FROM clinic_cloud_state WHERE singleton FOR UPDATE');
+      if (!seeded.rows[0]?.direct_tables_seeded) {
+        await client.query('LOCK TABLE clinic_records, clinic_outbox IN SHARE ROW EXCLUSIVE MODE');
+        const orphan = await client.query(`SELECT 1 FROM clinic_outbox o WHERE uploaded_at IS NULL AND NOT EXISTS (SELECT 1 FROM clinic_records r WHERE r.record_type=o.record_type AND r.record_id=o.record_id) LIMIT 1`);
+        if (orphan.rows.length) throw new Error('A pending record has no local source. Review it before migrating the upload queue.');
+        await client.query('DELETE FROM clinic_outbox WHERE uploaded_at IS NULL');
+        await client.query(`INSERT INTO clinic_outbox(event_id,record_type,record_id,operation,payload)
+          SELECT gen_random_uuid(),record_type,record_id,CASE WHEN deleted_at IS NULL THEN 'upsert' ELSE 'delete' END,data FROM clinic_records ORDER BY CASE WHEN record_type='patient' THEN 0 WHEN record_type='chart' THEN 1 WHEN record_type='inventory_record' THEN CASE split_part(record_id,':',1) WHEN 'MedicationLibrary' THEN 2 WHEN 'MedicineBatches' THEN 3 WHEN 'PhysicalCountSessions' THEN 4 WHEN 'PhysicalCountItems' THEN 5 WHEN 'MedicineAdjustments' THEN 6 WHEN 'MedicineLedger' THEN 7 ELSE 8 END ELSE 9 END,record_id`);
+        await client.query('DELETE FROM clinic_cloud_versions');
+        await client.query('UPDATE clinic_cloud_state SET direct_tables_seeded=true WHERE singleton');
+      }
+      await client.query('COMMIT');
+    } catch(error) {await client.query('ROLLBACK');throw error;}
   }
 
   async function recordResults(client, events, results) {
@@ -262,7 +276,6 @@ function createCloudSync({pool, importRecords, normalizeRecord = normalizeClinic
     let errorMessage = null;
     try {
       const state = await status(client);
-      if (!state.pending) return {ok: true, pending: 0, conflicts: 0, uploaded};
       await confirmBackupTarget(client, config, state);
       const latest = await client.query('SELECT max(sequence)::text AS sequence FROM clinic_outbox');
       const highWater = latest.rows[0].sequence;
@@ -283,16 +296,21 @@ function createCloudSync({pool, importRecords, normalizeRecord = normalizeClinic
         `, [highWater, batchLimit]);
         if (!rows.length) break;
         const events = uploadEvents(rows);
-        const results = await cloudRequest(fetchImpl, config, 'rpc/obgyne_backup_apply', {batch: events});
+        for (const event of events) {
+          event.operations = await clinicOperations(event, client);
+          delete event.data;
+        }
+        if (Buffer.byteLength(JSON.stringify(events)) > maxBatchBytes * 3) throw new Error('Clinic upload batch is too large. Changes remain pending.');
+        const results = await cloudRequest(fetchImpl, config, 'rpc/obgyne_clinic_sync_apply', {batch: events});
         checkResults(results, events);
         const applied = results.filter(result => result.status === 'applied');
         if (applied.length) {
           // Read the committed cloud revision before acknowledging the local queue.
           // Failed confirmation is safe to retry because apply is idempotent by event ID.
-          const page = await backupPage(fetchImpl, config, null, '0', 0);
-          const revision = verifyPage(page);
+          const page = await clinicStatus(config);
+          const revision = parseRevision(page.revision);
           if (applied.some(result => parseRevision(result.version) > revision)) {
-            throw new Error('Supabase did not confirm the uploaded backup revision. Changes remain queued. Retry the upload.');
+            throw new Error('Supabase did not confirm the uploaded clinic revision. Changes remain queued. Retry the upload.');
           }
         }
         await recordResults(client, events, results);
@@ -325,6 +343,7 @@ function createCloudSync({pool, importRecords, normalizeRecord = normalizeClinic
   }
 
   async function previewDownload({projectUrl, apiKey, source = 'backup'} = {}) {
+    throw new Error('Cloud restore is disabled for direct clinic-table uploads. Use a verified PostgreSQL backup to restore.');
     if (source !== 'backup') throw new Error('Choose the clinic backup as the download source.');
     const config = cloudConfig({projectUrl, apiKey});
     const request = Symbol();

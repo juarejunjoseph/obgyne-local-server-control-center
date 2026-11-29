@@ -12,6 +12,8 @@ async function fixture(t, version = '0.3.0-test') {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'obgyne-update-assets-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   await fs.mkdir(path.join(root, 'dist'));
+  await fs.mkdir(path.join(root, 'cloud'));
+  await fs.writeFile(path.join(root, 'cloud/direct-clinic-tables.sql'), '-- setup SQL');
   await fs.writeFile(path.join(root, 'package.json'), JSON.stringify({
     version: '0.3.0-test', build: { directories: { output: 'dist' }, publish: { channel: 'test' },
       win: { artifactName: 'Control-${version}.${ext}' } }
@@ -25,7 +27,8 @@ async function fixture(t, version = '0.3.0-test') {
 test('release assets include identical public/private manifests and verifiable checksums', async (t) => {
   const root = await fixture(t);
   const assets = await finalizeUpdateAssets(root);
-  assert.equal(assets.length, 4);
+  assert.equal(assets.length, 5);
+  assert.equal(await fs.readFile(path.join(root, 'dist/direct-clinic-tables.sql'), 'utf8'), '-- setup SQL');
   assert.deepEqual(await fs.readFile(path.join(root, 'dist/test.yml')), await fs.readFile(path.join(root, 'dist/latest.yml')));
   const hashes = await fs.readFile(path.join(root, 'dist/SHA256SUMS.txt'), 'utf8');
   for (const name of assets) {

@@ -17,3 +17,5 @@ CREATE TABLE IF NOT EXISTS clinic_cloud_versions (
 
 CREATE INDEX IF NOT EXISTS clinic_outbox_pending_record
     ON clinic_outbox (record_type, record_id, sequence) WHERE uploaded_at IS NULL;
+
+ALTER TABLE clinic_cloud_state ADD COLUMN IF NOT EXISTS direct_tables_seeded boolean NOT NULL DEFAULT false;

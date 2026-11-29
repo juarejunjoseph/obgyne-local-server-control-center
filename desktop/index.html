@@ -83,7 +83,7 @@
     </section>
 
     <section class="panel" aria-labelledby="cloud-title">
-      <div class="panel-heading"><div><h2 id="cloud-title">Supabase backup</h2><p>Upload local changes after clinic. Records are stored in public.obgyne_backup_records, with each record inside the data column. Uploads do not populate the original patients or visits tables. Install the backup SQL in a dedicated Supabase test project before connecting.</p></div></div>
+      <div class="panel-heading"><div><h2 id="cloud-title">Supabase clinic sync</h2><p>Upload local changes directly to Patients, Visits, Clinical Documents and the other clinic tables, manually or on your schedule. Install the clinic schema and cloud/direct-clinic-tables.sql in your Supabase project first. The first upload includes existing local records.</p></div></div>
       <dl class="stats"><div><dt>Pending</dt><dd id="pending">—</dd></div><div><dt>Conflicts</dt><dd id="conflicts">—</dd></div><div><dt>Last confirmed upload</dt><dd id="last-upload">—</dd></div><div><dt>Last cloud restore</dt><dd id="last-download">—</dd></div></dl>
       <p class="error" id="cloud-error" role="alert" hidden></p>
       <form id="cloud-form" class="form-grid" autocomplete="off">
@@ -92,9 +92,9 @@
         <label>Upload mode<select name="mode"><option value="manual">Manual at clinic close</option><option value="schedule">Daily schedule</option></select></label>
         <label>Schedule time (Manila)<input name="scheduleTime" type="time" value="17:00" required></label>
         <label class="check"><input name="clearKey" type="checkbox"> Clear stored credential</label>
-        <button id="save-settings" class="primary" disabled>Save backup settings</button>
+        <button id="save-settings" class="primary" disabled>Save sync settings</button>
       </form>
-      <div class="actions cloud-actions"><button id="cloud-check" disabled>Test connection</button><button id="upload" disabled>Upload pending changes</button><button id="preview" disabled>Preview cloud restore</button></div>
+      <div class="actions cloud-actions"><button id="cloud-check" disabled>Test connection</button><button id="upload" disabled>Upload pending changes</button><button id="preview" disabled hidden>Preview cloud restore</button></div>
       <div class="preview" id="download-preview" hidden>
         <h3>Cloud restore preview</h3><p>Check the record counts before restoring into an empty local clinic database.</p>
         <ul id="preview-counts" class="rows"></ul>

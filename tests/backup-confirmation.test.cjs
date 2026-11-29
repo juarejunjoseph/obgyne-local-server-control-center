@@ -7,17 +7,18 @@ function fixture(revision){
  const client={release(){},async query(sql){
   if(sql.includes('pg_try_advisory_lock'))return {rows:[{acquired:true}]};
   if(sql.includes('count(*) FILTER'))return {rows:[{pending:acknowledged?0:1,conflicts:0,projectUrl}]};
+  if(sql.includes('SELECT direct_tables_seeded'))return {rows:[{direct_tables_seeded:true}]};
   if(sql.includes('max(sequence)'))return {rows:[{sequence:'1'}]};
-  if(sql.includes('WITH first_pending'))return {rows:acknowledged?[]:[{event_id:'11111111-1111-4111-8111-111111111111',record_type:'patient',record_id:'test',operation:'save',payload:{name:'Fictional'},expected_version:'0'}]};
-  if(sql.includes('UPDATE clinic_outbox SET uploaded_at')){assert.equal(reads,1);acknowledged=true;}
+  if(sql.includes('WITH first_pending'))return {rows:acknowledged?[]:[{event_id:'11111111-1111-4111-8111-111111111111',record_type:'patient',record_id:'test',operation:'upsert',payload:{id:'test',name:'Fictional'},expected_version:'0'}]};
+  if(sql.includes('UPDATE clinic_outbox SET uploaded_at')){assert.equal(reads,2);acknowledged=true;}
   return {rows:[]};
  }};
  const pool={query:async()=>({rows:[]}),connect:async()=>client};
  const sync=createCloudSync({pool,fetchImpl:async url=>{
-  if(url.endsWith('obgyne_backup_apply'))return {ok:true,json:async()=>[{event_id:'11111111-1111-4111-8111-111111111111',status:'applied',version:'2'}]};
+  if(url.endsWith('obgyne_clinic_sync_apply'))return {ok:true,json:async()=>[{event_id:'11111111-1111-4111-8111-111111111111',status:'applied',version:'2'}]};
   reads++;
   if(revision==='offline')throw Error('offline');
-  return {ok:true,json:async()=>({revision,rows:[]})};
+  return {ok:true,json:async()=>({revision,mode:'clinic_tables'})};
  }});
  return {sync,acknowledged:()=>acknowledged};
 }
