@@ -285,6 +285,16 @@ function createCloudSync({pool, importRecords, normalizeRecord = normalizeClinic
         const events = uploadEvents(rows);
         const results = await cloudRequest(fetchImpl, config, 'rpc/obgyne_backup_apply', {batch: events});
         checkResults(results, events);
+        const applied = results.filter(result => result.status === 'applied');
+        if (applied.length) {
+          // Read the committed cloud revision before acknowledging the local queue.
+          // Failed confirmation is safe to retry because apply is idempotent by event ID.
+          const page = await backupPage(fetchImpl, config, null, '0', 0);
+          const revision = verifyPage(page);
+          if (applied.some(result => parseRevision(result.version) > revision)) {
+            throw new Error('Supabase did not confirm the uploaded backup revision. Changes remain queued. Retry the upload.');
+          }
+        }
         await recordResults(client, events, results);
         uploaded += results.filter(result => result.status === 'applied').length;
       }

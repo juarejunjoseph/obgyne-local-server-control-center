@@ -2411,15 +2411,40 @@ function savePatient(id = '', initialVisit = false) {
 
 async function deletePatient(id) {
   const patient = getPatients().find(p => p.id === id);
-  if (!patient || !isAdministrator()) return;
-  if (!confirm('Delete this patient and related clinic records?')) return;
-  savePatients(getPatients().filter(p => p.id !== id));
-  saveCharts(getCharts().filter(c => c.patientId !== id));
-  saveAppointments(getAppointments().filter(a => a.patientId !== id));
-  addToSyncQueue({ type: 'patient_delete', action: 'delete', data: { id, name: patient.name } });
-  state.activePatientId = '';
-  state.view = 'patients';
-  render();
+  if (!patient) return toast('This patient is no longer available. Refresh the patient list.', 'warning');
+  if (!isAdministrator()) return toast('Only the doctor or administrator can delete a patient. Please sign in with that account.', 'warning');
+  document.getElementById('modalMount').innerHTML = `<div class="modal-backdrop"><div class="modal" role="dialog" aria-modal="true" aria-labelledby="delete-patient-title"><div class="modal-head"><h2 id="delete-patient-title">Delete Patient</h2></div><div class="modal-body"><p>Delete ${esc(patient.name)} and all related clinic records? This cannot be undone from the patient list.</p></div><div class="modal-foot"><button type="button" class="btn" onclick="closeModal()">Cancel</button><button type="button" id="confirm-patient-delete" class="btn btn-danger">Delete Patient</button></div></div></div>`;
+  document.getElementById('confirm-patient-delete').onclick = () => confirmDeletePatient(id);
+}
+
+async function confirmDeletePatient(id) {
+  if (!isAdministrator()) return toast('Only the doctor or administrator can delete a patient.', 'warning');
+  const patient = getPatients().find(p => p.id === id);
+  if (!patient) return;
+  const button = document.getElementById('confirm-patient-delete');
+  if (button?.disabled) return;
+  if (button) { button.disabled = true; button.textContent = 'Deleting…'; }
+  try {
+    if (clinicConflict) throw new Error('Resolve the pending record conflict before deleting this patient.');
+    if (!clinicQueue.some(record => record.type === 'patient_delete' && record.data?.id === id)) {
+      addToSyncQueue({ type: 'patient_delete', action: 'delete', data: { id, name: patient.name } });
+    }
+    await clinicFlush();
+    if (clinicQueue.some(record => record.type === 'patient_delete' && record.data?.id === id)) {
+      throw new Error('The deletion has not been saved. Keep this page open and retry.');
+    }
+    savePatients(getPatients().filter(p => p.id !== id));
+    saveCharts(getCharts().filter(c => c.patientId !== id));
+    saveAppointments(getAppointments().filter(a => a.patientId !== id));
+    closeModal();
+    state.activePatientId = '';
+    state.view = 'patients';
+    render();
+    toast('Patient and related clinic records deleted.', 'success');
+  } catch (error) {
+    clinicShowError(error);
+    if (button) { button.disabled = false; button.textContent = 'Retry deletion'; }
+  }
 }
 
 function openPrintPreview() {

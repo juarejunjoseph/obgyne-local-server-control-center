@@ -83,7 +83,7 @@
     </section>
 
     <section class="panel" aria-labelledby="cloud-title">
-      <div class="panel-heading"><div><h2 id="cloud-title">Supabase backup</h2><p>Upload local changes after clinic. Install the backup SQL in a dedicated Supabase test project before connecting.</p></div></div>
+      <div class="panel-heading"><div><h2 id="cloud-title">Supabase backup</h2><p>Upload local changes after clinic. Records are stored in public.obgyne_backup_records, with each record inside the data column. Uploads do not populate the original patients or visits tables. Install the backup SQL in a dedicated Supabase test project before connecting.</p></div></div>
       <dl class="stats"><div><dt>Pending</dt><dd id="pending">—</dd></div><div><dt>Conflicts</dt><dd id="conflicts">—</dd></div><div><dt>Last confirmed upload</dt><dd id="last-upload">—</dd></div><div><dt>Last cloud restore</dt><dd id="last-download">—</dd></div></dl>
       <p class="error" id="cloud-error" role="alert" hidden></p>
       <form id="cloud-form" class="form-grid" autocomplete="off">

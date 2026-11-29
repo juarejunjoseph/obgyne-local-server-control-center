@@ -1,6 +1,6 @@
 {
   "name": "obgyne-windows-local-test",
-  "version": "0.3.1-test",
+  "version": "0.3.2-test",
   "private": true,
   "author": "OB-Gyne Clinic",
   "description": "OB-Gyne clinic server and control center for Windows testing",

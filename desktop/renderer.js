@@ -308,12 +308,12 @@ submit(cloudForm, async (data) => {
 });
 click('cloud-check', async () => {
   const result = await control.checkConnection();
-  return result.empty ? 'Supabase backup is reachable and empty.' : 'Supabase backup is reachable and has records.';
+  return `Supabase backup is reachable. Cloud revision: ${result.revision}. Destination: public.obgyne_backup_records (data column). ${result.empty ? 'The backup is empty.' : 'The backup contains changes.'}`;
 });
 click('upload', async () => {
   const result = await control.upload();
   if (!result.ok) throw new Error(result.error || `${result.pending} pending and ${result.conflicts} in conflict.`);
-  return result.uploaded ? `${result.uploaded} changes uploaded.` : 'There are no changes to upload.';
+  return result.uploaded ? `${result.uploaded} changes confirmed in public.obgyne_backup_records. Open its data column to inspect the records.` : 'There are no changes to upload.';
 });
 click('preview', async () => {
   dismissPreview();
