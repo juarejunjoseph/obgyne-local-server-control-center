@@ -297,6 +297,20 @@ class SyncService {
       cloudSnapshot[table] = await this.fetchTableFromSupabase(cfg, table);
     }
 
+    // Save a local JSON seed snapshot before writing to local PostgreSQL
+    try {
+      const backupDir = path.join(this.dataDirectory, 'backups');
+      fs.mkdirSync(backupDir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const snapshotPath = path.join(backupDir, `supabase-seed-${stamp}.json`);
+      fs.writeFileSync(snapshotPath, JSON.stringify({
+        exportedAt: new Date().toISOString(),
+        source: cfg.endpoint,
+        ...cloudSnapshot
+      }, null, 2));
+      this.onLog('Backup', `Saved Supabase JSON snapshot: ${path.basename(snapshotPath)}`);
+    } catch {}
+
     const res = await this.restoreOrMerge({ mode, cloudSnapshot, confirmOverwrite });
     if (res.ok) {
       cfg.lastSync = new Date().toISOString();
