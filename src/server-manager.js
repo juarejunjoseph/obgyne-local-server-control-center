@@ -37,6 +37,9 @@ class ServerManager {
     this.activity = [];
     this.startedAt = null;
     this.pgPool = null;
+    this.pgAuthPaused = false;
+    this.lastStatsError = null;
+    this.statsInFlight = false;
     this.mockMode = false;
     this.mockRunning = false;
     this.mockData = {
@@ -416,40 +419,104 @@ host    all             all             172.16.0.0/12           md5
     });
   }
 
-  async initDatabaseSchema() {
-    if (!this.pgPool) {
-      this.pgPool = new Pool({
-        host: '127.0.0.1',
-        port: this.databasePort,
-        database: 'postgres',
-        user: 'postgres',
-        password: '',
-        max: 10,
-        idleTimeoutMillis: 30000,
-      });
-    }
+  pgConfigPath() {
+    return path.join(this.dataDirectory, 'pg-config.json');
+  }
 
-    try {
-      // Create the obgyne database if it doesn't exist
-      await this.pgPool.query('CREATE DATABASE obgyne');
-      this.log('PostgreSQL', 'Created database: obgyne');
-    } catch (e) {
-      if (!e.message.includes('already exists')) {
-        this.log('PostgreSQL', `Database creation note: ${e.message}`);
-      }
-    }
-
-    // Connect to obgyne database
-    this.pgPool.end();
-    this.pgPool = new Pool({
+  getPgConfig() {
+    const defaults = {
       host: '127.0.0.1',
       port: this.databasePort,
       database: 'obgyne',
       user: 'postgres',
-      password: '',
-      max: 10,
-      idleTimeoutMillis: 30000,
+      password: process.env.PGPASSWORD || ''
+    };
+    const p = this.pgConfigPath();
+    if (!fs.existsSync(p)) return defaults;
+    try {
+      const saved = JSON.parse(fs.readFileSync(p, 'utf8'));
+      return {
+        ...defaults,
+        user: saved.user || defaults.user,
+        database: saved.database || defaults.database,
+        password: saved.password !== undefined ? String(saved.password) : defaults.password
+      };
+    } catch {
+      return defaults;
+    }
+  }
+
+  async configurePostgreSQLCredentials({ user = 'postgres', password = '', database = 'obgyne' } = {}) {
+    const cfg = {
+      user: String(user || 'postgres').trim() || 'postgres',
+      password: String(password ?? ''),
+      database: String(database || 'obgyne').trim() || 'obgyne',
+      updatedAt: new Date().toISOString()
+    };
+    fs.mkdirSync(this.dataDirectory, { recursive: true });
+    fs.writeFileSync(this.pgConfigPath(), JSON.stringify(cfg, null, 2));
+    this.pgAuthPaused = false;
+    this.lastStatsError = null;
+    if (this.pgPool) {
+      await this.pgPool.end().catch(() => {});
+      this.pgPool = null;
+    }
+    await this.initDatabaseSchema();
+    this.log('PostgreSQL', `Connected as user "${cfg.user}" to database "${cfg.database}"`);
+    return { ok: true, user: cfg.user, database: cfg.database };
+  }
+
+  async initDatabaseSchema() {
+    const pgCfg = this.getPgConfig();
+    if (this.pgPool) {
+      await this.pgPool.end().catch(() => {});
+      this.pgPool = null;
+    }
+
+    const adminPool = new Pool({
+      host: pgCfg.host,
+      port: pgCfg.port,
+      database: 'postgres',
+      user: pgCfg.user,
+      password: pgCfg.password,
+      max: 2,
+      idleTimeoutMillis: 10000,
+      connectionTimeoutMillis: 5000,
     });
+    adminPool.on('error', () => {});
+
+    try {
+      await adminPool.query(`CREATE DATABASE "${pgCfg.database}"`);
+      this.log('PostgreSQL', `Created database: ${pgCfg.database}`);
+    } catch (e) {
+      if (/SASL|password|authentication/i.test(e.message)) {
+        await adminPool.end().catch(() => {});
+        this.pgAuthPaused = true;
+        this.lastStatsError = e.message;
+        this.log('PostgreSQL', 'Password required for local PostgreSQL — enter your postgres password in the Database panel and click Connect.');
+        return false;
+      }
+      if (!e.message.includes('already exists')) {
+        this.log('PostgreSQL', `Database creation note: ${e.message}`);
+      }
+    } finally {
+      await adminPool.end().catch(() => {});
+    }
+
+    // Connect to obgyne database with bounded pool size
+    this.pgPool = new Pool({
+      host: pgCfg.host,
+      port: pgCfg.port,
+      database: pgCfg.database,
+      user: pgCfg.user,
+      password: pgCfg.password,
+      max: 5,
+      idleTimeoutMillis: 15000,
+      connectionTimeoutMillis: 5000,
+    });
+    this.pgPool.on('error', () => {});
+    this.pgAuthPaused = false;
+    this.lastStatsError = null;
 
     // Run schema from active portal directory (or dev repo) if available
     const portalDir = this.portalUpdater.resolveActivePortalDir();
@@ -663,25 +730,53 @@ host    all             all             172.16.0.0/12           md5
       return this.getMockDatabaseStats();
     }
 
-    if (!this.pgPool) return { patients: 0, visits: 0, documents: 0, lastBackup: null };
-
-    try {
-      const [patients, visits, documents, lastBackup] = await Promise.all([
-        this.pgPool.query("SELECT count(*)::int as count FROM public.patients WHERE deleted_at IS NULL"),
-        this.pgPool.query("SELECT count(*)::int as count FROM public.visits WHERE deleted_at IS NULL"),
-        this.pgPool.query("SELECT count(*)::int as count FROM public.clinical_documents WHERE deleted_at IS NULL"),
-        this.pgPool.query("SELECT max(imported_at) as last_backup FROM public.migration_imports").catch(() => ({ rows: [{ last_backup: null }] })),
-      ]);
-
+    if (this.pgAuthPaused) {
       return {
-        patients: patients.rows[0]?.count || 0,
-        visits: visits.rows[0]?.count || 0,
-        documents: documents.rows[0]?.count || 0,
-        lastBackup: lastBackup.rows[0]?.last_backup || null,
+        patients: 0,
+        visits: 0,
+        documents: 0,
+        lastBackup: null,
+        authRequired: true,
+        error: 'PostgreSQL password required — enter password and click Connect.'
+      };
+    }
+
+    if (!this.pgPool || this.statsInFlight) {
+      return { patients: 0, visits: 0, documents: 0, lastBackup: null };
+    }
+
+    this.statsInFlight = true;
+    try {
+      const countsRes = await this.pgPool.query(`
+        SELECT
+          (SELECT count(*)::int FROM public.patients WHERE deleted_at IS NULL) AS patients,
+          (SELECT count(*)::int FROM public.visits WHERE deleted_at IS NULL) AS visits,
+          (SELECT count(*)::int FROM public.clinical_documents WHERE deleted_at IS NULL) AS documents
+      `);
+      let lastBackup = null;
+      try {
+        const bRes = await this.pgPool.query('SELECT max(imported_at) AS last_backup FROM public.migration_imports');
+        lastBackup = bRes.rows[0]?.last_backup || null;
+      } catch {}
+
+      this.lastStatsError = null;
+      return {
+        patients: countsRes.rows[0]?.patients || 0,
+        visits: countsRes.rows[0]?.visits || 0,
+        documents: countsRes.rows[0]?.documents || 0,
+        lastBackup,
       };
     } catch (e) {
-      this.log('PostgreSQL', `Stats query error: ${e.message}`);
-      return { patients: 0, visits: 0, documents: 0, lastBackup: null, error: e.message };
+      if (/SASL|password|authentication/i.test(e.message)) {
+        this.pgAuthPaused = true;
+      }
+      if (this.lastStatsError !== e.message) {
+        this.lastStatsError = e.message;
+        this.log('PostgreSQL', `Stats query error: ${e.message}`);
+      }
+      return { patients: 0, visits: 0, documents: 0, lastBackup: null, authRequired: this.pgAuthPaused, error: e.message };
+    } finally {
+      this.statsInFlight = false;
     }
   }
 
@@ -704,19 +799,20 @@ host    all             all             172.16.0.0/12           md5
       throw new Error('pg_dump not found. PostgreSQL binaries need to be installed.');
     }
 
+    const pgCfg = this.getPgConfig();
     return new Promise((resolve, reject) => {
       const pgDump = spawn(pgDumpPath, [
-        '-h', '127.0.0.1',
-        '-p', String(this.databasePort),
-        '-U', 'postgres',
-        '-d', 'obgyne',
+        '-h', pgCfg.host,
+        '-p', String(pgCfg.port),
+        '-U', pgCfg.user,
+        '-d', pgCfg.database,
         '-f', backupFile,
         '--no-password',
         '--verbose',
         '--format=plain',
         '--no-owner',
         '--no-privileges'
-      ], { env: { ...process.env, PGPASSWORD: '' } });
+      ], { env: { ...process.env, PGPASSWORD: pgCfg.password } });
 
       let stderr = '';
       pgDump.stderr.on('data', data => stderr += data.toString());
@@ -775,6 +871,8 @@ host    all             all             172.16.0.0/12           md5
 
     if (!fs.existsSync(backupFile)) throw new Error('Backup file not found');
 
+    const pgCfg = this.getPgConfig();
+
     if (this.isPgCustomDump(backupFile)) {
       const pgRestorePath = this.findPostgresBinary('pg_restore');
       if (!pgRestorePath) {
@@ -783,16 +881,16 @@ host    all             all             172.16.0.0/12           md5
 
       await new Promise((resolve, reject) => {
         const pgRestore = spawn(pgRestorePath, [
-          '-h', '127.0.0.1',
-          '-p', String(this.databasePort),
-          '-U', 'postgres',
-          '-d', 'obgyne',
+          '-h', pgCfg.host,
+          '-p', String(pgCfg.port),
+          '-U', pgCfg.user,
+          '-d', pgCfg.database,
           '--clean',
           '--if-exists',
           '--no-owner',
           '--no-privileges',
           backupFile
-        ], { env: { ...process.env, PGPASSWORD: '' } });
+        ], { env: { ...process.env, PGPASSWORD: pgCfg.password } });
 
         let stderr = '';
         pgRestore.stderr.on('data', data => stderr += data.toString());
@@ -837,14 +935,14 @@ host    all             all             172.16.0.0/12           md5
     // For plain SQL format, use psql
     await new Promise((resolve, reject) => {
       const psql = spawn(psqlPath, [
-        '-h', '127.0.0.1',
-        '-p', String(this.databasePort),
-        '-U', 'postgres',
-        '-d', 'obgyne',
+        '-h', pgCfg.host,
+        '-p', String(pgCfg.port),
+        '-U', pgCfg.user,
+        '-d', pgCfg.database,
         '-f', backupFile,
         '--no-password',
         '-v', 'ON_ERROR_STOP=1'
-      ], { env: { ...process.env, PGPASSWORD: '' } });
+      ], { env: { ...process.env, PGPASSWORD: pgCfg.password } });
 
       let stderr = '';
       psql.stderr.on('data', data => stderr += data.toString());
@@ -1454,7 +1552,7 @@ host    all             all             172.16.0.0/12           md5
     }
 
     // Remove local credential/config files
-    for (const cfg of ['sync-config.json', 'gdrive-config.json', 'server-config.json']) {
+    for (const cfg of ['sync-config.json', 'gdrive-config.json', 'pg-config.json', 'server-config.json']) {
       const cfgPath = path.join(this.dataDirectory, cfg);
       if (fs.existsSync(cfgPath)) {
         fs.unlinkSync(cfgPath);

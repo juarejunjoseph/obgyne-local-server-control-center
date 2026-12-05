@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('controlCenter', {
   startDatabase: () => ipcRenderer.invoke('database:start'),
   stopDatabase: () => ipcRenderer.invoke('database:stop'),
   getDatabaseStats: () => ipcRenderer.invoke('database:stats'),
+  configureDatabase: (opts) => ipcRenderer.invoke('database:configure', opts),
   resetLocalTestData: () => ipcRenderer.invoke('database:resetTestData'),
   factoryResetServer: (confirmationText) => ipcRenderer.invoke('database:factoryReset', confirmationText),
   // Database Studio

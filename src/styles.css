@@ -40,6 +40,9 @@ input:checked + .slider:before { transform: translateX(22px); }
 .sync-schedule-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
 .inline-check { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; cursor: pointer; }
 .time-input { padding: 6px 8px; border: 1px solid #b5c6cb; font-size: 13px; }
+.pg-auth-row { display: flex; gap: 8px; padding: 0 14px 6px; align-items: center; }
+.pg-auth-row input { padding: 7px 10px; border: 1px solid #b5c6cb; font-size: 12px; flex: 1; }
+.pg-auth-row button { border: 1px solid #9bb1b6; background: #fff; padding: 7px 12px; font-weight: 700; cursor: pointer; }
 @media(max-width:1150px){.sync-grid{grid-template-columns:1fr}.sync-config-box{border-right:0;border-bottom:1px solid #edf1f2}}
 
 @media(max-width:1150px){.grid.two{grid-template-columns:1fr}.layout{grid-template-columns:190px 1fr}.sidebar{font-size:13px}.metrics{grid-template-columns:repeat(2,1fr)}}

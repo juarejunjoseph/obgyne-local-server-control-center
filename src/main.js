@@ -246,6 +246,7 @@ ipcMain.handle('database:stop', async () => {
   return result;
 });
 ipcMain.handle('database:stats', () => manager.getDatabaseStats());
+ipcMain.handle('database:configure', (_event, opts) => manager.configurePostgreSQLCredentials(opts));
 
 // Backup/Restore
 ipcMain.handle('backup:create', () => manager.createBackup());

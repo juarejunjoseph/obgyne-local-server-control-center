@@ -52,6 +52,11 @@ async function refresh() {
       $('dbLastBackup').textContent = status.database.lastBackup
         ? new Date(status.database.lastBackup).toLocaleString()
         : '—';
+      if ($('pgAuthMessage')) {
+        $('pgAuthMessage').textContent = status.database.authRequired
+          ? 'PostgreSQL password required — enter your postgres password above and click Connect.'
+          : (status.database.error || '');
+      }
     } else {
       $('dbPatients').textContent = '—';
       $('dbVisits').textContent = '—';
@@ -124,6 +129,19 @@ $('openPortalButton').addEventListener('click', () => window.controlCenter.openP
 
 $('dbStartButton').addEventListener('click', async () => { await window.controlCenter.startDatabase(); refresh(); });
 $('dbStopButton').addEventListener('click', async () => { await window.controlCenter.stopDatabase(); refresh(); });
+if ($('pgConnectButton')) {
+  $('pgConnectButton').addEventListener('click', async () => {
+    const user = $('pgUserInput').value.trim() || 'postgres';
+    const password = $('pgPasswordInput').value;
+    try {
+      await window.controlCenter.configureDatabase({ user, password, database: 'obgyne' });
+      $('pgAuthMessage').textContent = 'Connected to local PostgreSQL.';
+      refresh();
+    } catch (e) {
+      $('pgAuthMessage').textContent = 'Connection failed: ' + e.message;
+    }
+  });
+}
 
 // Database Studio buttons
 if ($('openStudioTopButton')) {
