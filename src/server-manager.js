@@ -1184,6 +1184,11 @@ host    all             all             172.16.0.0/12           md5
   localPortalBridgeScript() {
     return `<script>
 (function(){
+  // Recognize Server Control Center on any port (8780, obgyne-clinic.local, LAN IP)
+  window.isRunningFromLocalHub = function() { return true; };
+  window.isOnlineSyncEnabled = function() { return true; };
+  window.isCloudDatabaseEnabled = function() { return true; };
+
   var origAuth = window.authenticateUser;
   window.authenticateUser = async function(username, password) {
     try {
@@ -1225,6 +1230,16 @@ host    all             all             172.16.0.0/12           md5
     }
     return null;
   };
+
+  // Auto-pull local PostgreSQL records into portal browser on load if already logged in
+  window.addEventListener('load', function() {
+    if (typeof state !== 'undefined' && state.loggedIn && typeof downloadOnlineRecords === 'function') {
+      downloadOnlineRecords(false, false, true, false).then(function() {
+        if (typeof render === 'function') render();
+      }).catch(function(){});
+    }
+  });
+
   try {
     var proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
     var ws = new WebSocket(proto + location.host);
@@ -1233,6 +1248,9 @@ host    all             all             172.16.0.0/12           md5
         var msg = JSON.parse(ev.data);
         if (msg && msg.type === 'db:change') {
           window.dispatchEvent(new CustomEvent('obgyne:db-change', { detail: msg }));
+          if (typeof state !== 'undefined' && state.loggedIn && typeof downloadOnlineRecords === 'function') {
+            downloadOnlineRecords(false, false, true, false).catch(function(){});
+          }
         }
       } catch (e) {}
     };
@@ -1451,7 +1469,13 @@ host    all             all             172.16.0.0/12           md5
     const [pRes, dRes, aRes, uRes] = await Promise.all([
       this.pgPool.query(`SELECT * FROM public.patients WHERE deleted_at IS NULL ORDER BY updated_at DESC`),
       this.pgPool.query(`SELECT * FROM public.clinical_documents WHERE deleted_at IS NULL ORDER BY updated_at DESC`),
-      this.pgPool.query(`SELECT * FROM public.appointments WHERE deleted_at IS NULL ORDER BY appointment_date DESC`),
+      this.pgPool.query(`
+        SELECT a.*, COALESCE(a.patient_name, p.name) AS resolved_patient_name
+        FROM public.appointments a
+        LEFT JOIN public.patients p ON p.id = a.patient_id
+        WHERE a.deleted_at IS NULL
+        ORDER BY a.appointment_date DESC
+      `),
       this.pgPool.query(`SELECT id, username, full_name, role, status, permissions, updated_at FROM public.clinic_users`)
     ]);
 
@@ -1491,10 +1515,15 @@ host    all             all             172.16.0.0/12           md5
       id: r.id,
       patientId: r.patient_id,
       visitId: r.visit_id,
+      followUpId: r.follow_up_id,
+      type: r.document_type,
       documentType: r.document_type,
       title: r.title,
+      visitDate: r.document_date,
       documentDate: r.document_date,
       data: r.data,
+      reviewedBy: r.reviewed_by,
+      reviewedAt: r.reviewed_at,
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       syncStatus: 'synced'
@@ -1503,7 +1532,7 @@ host    all             all             172.16.0.0/12           md5
     const appointments = aRes.rows.map(r => ({
       id: r.id,
       patientId: r.patient_id,
-      patientName: r.patient_name,
+      patientName: r.resolved_patient_name || r.patient_name || '',
       appointmentDate: r.appointment_date,
       appointmentTime: r.appointment_time,
       status: r.status,
@@ -1573,6 +1602,25 @@ host    all             all             172.16.0.0/12           md5
         });
       }
       this.broadcastDbChange({ table: 'patients', action: action || 'save', recordId: data.id, timestamp: now });
+    } else if (type === 'chart' && data.id) {
+      if (action === 'delete') {
+        await this.pgPool.query(`UPDATE public.clinical_documents SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1`, [data.id]);
+      } else {
+        await this.syncService.upsertPgRow(this.pgPool, 'clinical_documents', {
+          id: data.id,
+          patient_id: data.patientId || data.patient_id,
+          visit_id: data.visitId || data.visit_id || null,
+          follow_up_id: data.followUpId || data.follow_up_id || null,
+          document_type: data.documentType || data.document_type || data.type || 'Chart',
+          title: data.title || '',
+          document_date: data.documentDate || data.document_date || data.visitDate || null,
+          data: data.data || {},
+          reviewed_by: data.reviewedBy || data.reviewed_by || null,
+          reviewed_at: data.reviewedAt || data.reviewed_at || null,
+          updated_at: now
+        });
+      }
+      this.broadcastDbChange({ table: 'clinical_documents', action: action || 'save', recordId: data.id, timestamp: now });
     } else if (type === 'appointment' && data.id) {
       if (action === 'delete') {
         await this.pgPool.query(`UPDATE public.appointments SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1`, [data.id]);
