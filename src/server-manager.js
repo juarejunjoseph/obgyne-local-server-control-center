@@ -1875,8 +1875,9 @@ host    all             all             172.16.0.0/12           md5
         return res.end(JSON.stringify({
           ok: true,
           localHub: true,
-          completeClinicalSnapshot: false,
-          freshFromSupabase: false,
+          localHubAuthoritative: true,
+          completeClinicalSnapshot: true,
+          freshFromSupabase: true,
           ...snapshot
         }));
       }
