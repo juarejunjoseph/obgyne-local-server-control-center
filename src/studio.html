@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Database Studio — OB-Gyne Local Server</title>
+  <link rel="stylesheet" href="studio.css">
+</head>
+<body>
+  <header class="studio-topbar">
+    <div class="studio-brand">
+      <span class="badge-pg">PostgreSQL</span>
+      <div>
+        <div class="eyebrow">SUPABASE-STYLE TABLE EDITOR</div>
+        <h1>Database Studio</h1>
+      </div>
+    </div>
+    <div class="studio-tabs">
+      <button id="tabTableEditor" class="tab-btn active">Table Editor</button>
+      <button id="tabSqlRunner" class="tab-btn">SQL Runner</button>
+    </div>
+    <div class="studio-actions">
+      <label class="unlock-toggle" title="Allow editing system/migration tables">
+        <input type="checkbox" id="unlockSystemToggle">
+        <span>Unlock System Tables</span>
+      </label>
+      <button id="refreshSchemaBtn" class="btn">Refresh</button>
+    </div>
+  </header>
+
+  <div class="studio-layout">
+    <aside class="table-sidebar">
+      <div class="sidebar-header">
+        <span>Public Tables</span>
+        <span id="tableCountBadge" class="count-pill">0</span>
+      </div>
+      <div id="tableList" class="table-list">
+        <div class="empty-msg">Loading schema…</div>
+      </div>
+    </aside>
+
+    <main class="studio-main">
+      <!-- Table Editor View -->
+      <section id="tableEditorView" class="view active">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <h2 id="activeTableTitle">Select a table</h2>
+            <span id="lockBadge" class="lock-badge hidden">Locked (System Table)</span>
+            <span id="rowCountLabel" class="muted">0 rows</span>
+          </div>
+          <div class="toolbar-right">
+            <input id="searchInput" type="search" class="search-input" placeholder="Search rows…">
+            <select id="pageSizeSelect" class="select-input">
+              <option value="50" selected>50 / page</option>
+              <option value="100">100 / page</option>
+            </select>
+            <button id="newRecordBtn" class="btn primary">+ New Record</button>
+            <button id="deleteSelectedBtn" class="btn danger" disabled>Delete Selected (0)</button>
+            <button id="refreshRowsBtn" class="btn">Refresh</button>
+          </div>
+        </div>
+
+        <div id="statusBanner" class="status-banner hidden"></div>
+
+        <div class="grid-wrapper">
+          <table id="dataGrid" class="data-grid">
+            <thead id="gridHead"></thead>
+            <tbody id="gridBody">
+              <tr><td class="empty-msg">Select a table from the sidebar.</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="pagination-bar">
+          <div class="muted" id="paginationInfo">Page 1 of 1</div>
+          <div class="pagination-btns">
+            <button id="prevPageBtn" class="btn" disabled>Previous</button>
+            <button id="nextPageBtn" class="btn" disabled>Next</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- SQL Runner View -->
+      <section id="sqlRunnerView" class="view">
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <h2>SQL Runner</h2>
+            <span class="muted">Direct PostgreSQL query console</span>
+          </div>
+          <div class="toolbar-right">
+            <button id="runSqlBtn" class="btn primary">Run Query</button>
+            <button id="clearSqlBtn" class="btn">Clear</button>
+          </div>
+        </div>
+        <div class="sql-editor-wrap">
+          <textarea id="sqlInput" class="sql-textarea" placeholder="SELECT id, name, age, patient_status FROM public.patients LIMIT 50;"></textarea>
+        </div>
+        <div id="sqlMessage" class="status-banner hidden"></div>
+        <div class="grid-wrapper">
+          <table class="data-grid">
+            <thead id="sqlResultHead"></thead>
+            <tbody id="sqlResultBody">
+              <tr><td class="empty-msg">Run a SQL query to inspect results.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- New Record Modal -->
+  <div id="newRecordModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="newRecordModalTitle">New Record</h3>
+        <button id="closeNewModalBtn" class="btn-icon">✕</button>
+      </div>
+      <div id="newRecordForm" class="modal-body"></div>
+      <div class="modal-footer">
+        <button id="cancelNewModalBtn" class="btn">Cancel</button>
+        <button id="saveNewRecordBtn" class="btn primary">Insert Record</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Delete Confirmation Modal -->
+  <div id="deleteModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Confirm Row Deletion</h3>
+        <button id="closeDeleteModalBtn" class="btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <p>You are about to permanently delete the following record(s):</p>
+        <ul id="deleteSummaryList" class="summary-list"></ul>
+      </div>
+      <div class="modal-footer">
+        <button id="cancelDeleteBtn" class="btn">Cancel</button>
+        <button id="confirmDeleteBtn" class="btn danger">Delete Permanently</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="studio.js"></script>
+</body>
+</html>

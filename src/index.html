@@ -13,6 +13,7 @@
       <h1>OB-Gyne Server Control Center</h1>
     </div>
     <div class="header-actions">
+      <button id="openStudioTopButton" class="studio-launch-btn">Open Database Studio</button>
       <span class="test-badge">TEST MODE</span>
       <span id="overallStatus" class="status-pill offline">Checking</span>
       <span class="machine-name">Server laptop</span>
@@ -38,19 +39,23 @@
         <span>Supabase egress blocked. Local PostgreSQL is authoritative. Online sync optional (manual trigger).</span>
       </section>
 
-      <div class="grid one">
+      <div class="grid one" style="margin-bottom:16px">
         <section class="panel">
-          <div class="panel-title">Online Appointment Sync</div>
+          <div class="panel-title">Incremental Supabase Sync &amp; Conflict Resolution</div>
           <div class="status-list">
-            <div><span>Sync to cloud</span><span id="statusSync" class="tag neutral">Offline-only</span></div>
+            <div><span>Sync mode</span><span id="statusSync" class="tag neutral">Offline-only</span></div>
             <div><span>Last sync</span><span id="lastSync">Never</span></div>
             <div><span>Pending uploads</span><span id="pendingSync">0</span></div>
+            <div><span>Sync conflicts</span><span id="conflictCount" class="tag good">0</span></div>
+            <div><span>Closing schedule</span><span id="syncSchedule">Manual only</span></div>
           </div>
-          <div class="button-row">
-            <button id="configureSyncButton" data-disabled="Configure">Configure sync</button>
-            <button id="syncNowButton" data-disabled="Sync now">Sync now</button>
+          <div class="button-row" style="flex-wrap:wrap">
+            <button id="configureSyncButton">Configure sync &amp; schedule</button>
+            <button id="syncNowButton" class="primary">Sync now</button>
+            <button id="mergeCloudButton">Use local records &amp; merge cloud</button>
+            <button id="resolveConflictsButton">Inspect conflicts</button>
           </div>
-          <div class="small-note" style="margin-top:12px">Manual sync only. Automatically syncs when internet restored.</div>
+          <div class="small-note">Boots immediately from local PostgreSQL. Syncs only modified records (updated_at &gt; last_synced_at).</div>
         </section>
       </div>
 
@@ -66,12 +71,13 @@
         </section>
 
         <section class="panel">
-          <div class="panel-title">Network</div>
+          <div class="panel-title">Network &amp; Zero-Config Discovery (mDNS)</div>
           <dl class="facts">
-            <dt>Server name</dt><dd>Traveling Server Laptop</dd>
+            <dt>Clinic .local URL</dt><dd id="mdnsUrl">http://obgyne-clinic.local:8780/clinic</dd>
+            <dt>mDNS status</dt><dd id="mdnsState">Checking…</dd>
             <dt>Local IP</dt><dd id="localIp">Checking…</dd>
-            <dt>Portal address</dt><dd id="portalAddress">Checking…</dd>
-            <dt>Connected computers</dt><dd id="clientCount">0</dd>
+            <dt>Portal LAN URL</dt><dd id="portalAddress">Checking…</dd>
+            <dt>Connected devices</dt><dd id="clientCount">0</dd>
           </dl>
         </section>
       </div>
@@ -100,6 +106,7 @@
           <div class="button-row">
             <button id="dbStartButton" class="primary">Start database</button>
             <button id="dbStopButton">Stop database</button>
+            <button id="openStudioButton">Open Database Studio</button>
           </div>
         </section>
       </div>
@@ -143,7 +150,23 @@
             <div><span>Portal bound to 0.0.0.0</span><span id="portalBindStatus" class="tag good">Configured</span></div>
           </div>
           <div class="button-row">
-            <button id="firewallButton" data-disabled="Configure firewall">Configure firewall</button>
+            <button id="firewallButton">Configure Windows firewall</button>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-title">Safe Database Offload &amp; Reset Controls</div>
+          <div class="reset-options">
+            <div class="reset-card">
+              <strong>Option A: Reset Local Test Data</strong>
+              <p class="small-note" style="padding:4px 0 8px">Exports a timestamped local backup first, then truncates local Patients, Visits, Clinical Documents, Appointments, and sync queues. Preserves staff accounts, roles, Supabase credentials, and server settings. Never deletes Supabase data.</p>
+              <button id="resetTestDataButton" class="warn-btn">Reset Local Test Data</button>
+            </div>
+            <div class="reset-card">
+              <strong>Option B: Factory Reset This Server</strong>
+              <p class="small-note" style="padding:4px 0 8px">Exports a timestamped local backup first, then wipes all local database records, staff accounts, Supabase credentials, and local server configuration. Requires typing <code>RESET</code>. Never deletes Supabase data.</p>
+              <button id="factoryResetButton" class="danger-btn">Factory Reset This Server</button>
+            </div>
           </div>
         </section>
 

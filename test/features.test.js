@@ -1,0 +1,228 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const { ServerManager } = require('../src/server-manager');
+const { encodeDnsName, decodeDnsName, buildAResponse, parseDnsQueries } = require('../src/mdns-service');
+const { encodeWsFrame } = require('../src/ws-broadcaster');
+const { detectDestructiveSql, validateAndCoerceValue, isSystemTable } = require('../src/db-studio-service');
+
+function makeTempManager() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'obgyne-cc-test-'));
+  const manager = new ServerManager({ portalPort: 0, dataDirectory: dir });
+  manager.mockMode = true;
+  manager.mockRunning = true;
+  return { manager, dir };
+}
+
+test('mDNS encodes, builds A response, and parses DNS queries', () => {
+  const encoded = encodeDnsName('obgyne-clinic.local');
+  const decoded = decodeDnsName(encoded, 0);
+  assert.equal(decoded.name, 'obgyne-clinic.local');
+
+  const resp = buildAResponse('obgyne-clinic.local', '192.168.1.50');
+  assert.ok(Buffer.isBuffer(resp));
+  assert.ok(resp.length > 20);
+
+  // Build a minimal query packet for obgyne-clinic.local
+  const hdr = Buffer.alloc(12);
+  hdr.writeUInt16BE(1, 4); // QDCOUNT = 1
+  const qMeta = Buffer.from([0x00, 0x01, 0x00, 0x01]); // QTYPE A, QCLASS IN
+  const queryPacket = Buffer.concat([hdr, encoded, qMeta]);
+  const queries = parseDnsQueries(queryPacket);
+  assert.equal(queries.length, 1);
+  assert.equal(queries[0].name, 'obgyne-clinic.local');
+  assert.equal(queries[0].qtype, 1);
+});
+
+test('WebSocket frame encoder encodes text payloads', () => {
+  const frame = encodeWsFrame('{"type":"db:change"}');
+  assert.equal(frame[0], 0x81);
+  assert.equal(frame.slice(2).toString('utf8'), '{"type":"db:change"}');
+});
+
+test('Database Studio validates types, guards system tables, and detects destructive SQL', async () => {
+  assert.equal(isSystemTable('schema_migrations'), true);
+  assert.equal(isSystemTable('patients'), false);
+
+  assert.equal(validateAndCoerceValue('true', 'boolean'), true);
+  assert.equal(validateAndCoerceValue('42', 'integer'), 42);
+  assert.deepEqual(validateAndCoerceValue('{"a":1}', 'jsonb'), { a: 1 });
+  assert.throws(() => validateAndCoerceValue('not-an-int', 'integer'));
+  assert.throws(() => validateAndCoerceValue('{bad json', 'jsonb'));
+
+  assert.equal(detectDestructiveSql('SELECT * FROM patients').destructive, false);
+  assert.equal(detectDestructiveSql('DELETE FROM patients WHERE id = $1').destructive, false);
+  assert.equal(detectDestructiveSql('DELETE FROM patients').destructive, true);
+  assert.equal(detectDestructiveSql('DROP TABLE patients').destructive, true);
+  assert.equal(detectDestructiveSql('TRUNCATE TABLE patients').destructive, true);
+
+  const { manager, dir } = makeTempManager();
+  try {
+    let broadcasted = null;
+    manager.broadcastDbChange = payload => { broadcasted = payload; };
+
+    const inserted = await manager.studio.insertRow({
+      table: 'patients',
+      row: { name: 'Maria Delgado', age: 29 }
+    });
+    assert.equal(inserted.ok, true);
+    assert.ok(inserted.row.id);
+    assert.ok(inserted.row.updated_at);
+    assert.equal(broadcasted.action, 'insert');
+
+    const updated = await manager.studio.updateCell({
+      table: 'patients',
+      pkColumn: 'id',
+      pkValue: inserted.row.id,
+      column: 'age',
+      value: '30'
+    });
+    assert.equal(updated.row.age, 30);
+    assert.equal(broadcasted.action, 'update');
+
+    await assert.rejects(() =>
+      manager.studio.insertRow({ table: 'sync_conflicts', row: { id: 'c1' }, unlockSystem: false })
+    );
+
+    const sqlGuard = await manager.studio.runSql({ sql: 'DROP TABLE patients', allowDestructive: false });
+    assert.equal(sqlGuard.requiresConfirmation, true);
+
+    const deleted = await manager.studio.deleteRows({
+      table: 'patients',
+      pkColumn: 'id',
+      pkValues: [inserted.row.id]
+    });
+    assert.equal(deleted.deleted, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Incremental sync and restore/merge handle local records and conflicts safely', async () => {
+  const { manager, dir } = makeTempManager();
+  try {
+    await manager.configureSync('https://mock-clinic.example.com', 'test-token', true, '18:00');
+
+    // Seed one local patient (modified locally, never synced)
+    manager.mockData.patients.push({
+      id: 'pat-1',
+      name: 'Local Edited Name',
+      updated_at: '2026-12-05T08:00:00.000Z',
+      last_synced_at: '2026-12-04T18:00:00.000Z'
+    });
+
+    // Attempting full restore on non-empty DB should prompt for decision instead of failing blindly
+    const decision = await manager.restoreOrMergeCloud({
+      mode: 'full',
+      cloudSnapshot: { patients: [{ id: 'pat-2', name: 'Cloud Only' }] },
+      confirmOverwrite: false
+    });
+    assert.equal(decision.requiresDecision, true);
+
+    // Merge mode should insert pat-2 and flag pat-1 as conflict
+    const mergeRes = await manager.restoreOrMergeCloud({
+      mode: 'merge',
+      cloudSnapshot: {
+        patients: [
+          { id: 'pat-1', name: 'Cloud Edited Name', updated_at: '2026-12-05T09:00:00.000Z' },
+          { id: 'pat-2', name: 'Cloud Only', updated_at: '2026-12-05T07:00:00.000Z' }
+        ]
+      }
+    });
+    assert.equal(mergeRes.ok, true);
+    assert.equal(mergeRes.inserted, 1);
+    assert.equal(mergeRes.conflicts, 1);
+    assert.equal(manager.mockData.patients.length, 2);
+
+    const conflicts = await manager.listSyncConflicts();
+    assert.equal(conflicts.length, 1);
+    await manager.resolveSyncConflict(conflicts[0].id, 'accept_cloud');
+    const resolvedPat = manager.mockData.patients.find(p => p.id === 'pat-1');
+    assert.equal(resolvedPat.name, 'Cloud Edited Name');
+
+    // Incremental sync uploads only modified records
+    const syncRes = await manager.syncAppointments({ dryRun: true });
+    assert.equal(syncRes.ok, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Safe reset controls export recovery backup and respect staff/config boundaries', async () => {
+  const { manager, dir } = makeTempManager();
+  try {
+    await manager.configureSync('https://mock-clinic.example.com', 'secret', false, '18:00');
+    manager.mockData.patients.push({ id: 'p1', name: 'Test Patient' });
+    manager.mockData.appointments.push({ id: 'a1', patient_id: 'p1', appointment_date: '2026-12-05' });
+
+    // Option A: Reset Local Test Data
+    const resetA = await manager.resetLocalTestData();
+    assert.equal(resetA.ok, true);
+    assert.ok(fs.existsSync(resetA.backupFile));
+    assert.equal(manager.mockData.patients.length, 0);
+    assert.equal(manager.mockData.appointments.length, 0);
+    // Staff & sync config preserved
+    assert.equal(manager.mockData.clinic_users.length, 2);
+    assert.ok(fs.existsSync(path.join(dir, 'sync-config.json')));
+
+    // Option B: Factory Reset requires typing RESET
+    await assert.rejects(() => manager.factoryResetServer('WRONG'));
+    const resetB = await manager.factoryResetServer('RESET');
+    assert.equal(resetB.ok, true);
+    assert.ok(fs.existsSync(resetB.backupFile));
+    assert.equal(manager.mockData.clinic_users.length, 0);
+    assert.equal(fs.existsSync(path.join(dir, 'sync-config.json')), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Today patients/appointments return lean payloads and patient chart lazy-loads details', async () => {
+  const { manager, dir } = makeTempManager();
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    manager.mockData.patients.push({
+      id: 'p-today',
+      name: 'Elena Cruz',
+      age: 30,
+      patient_status: 'Prenatal',
+      last_visit_date: today,
+      hpi: 'Very long clinical note that should be lazy-loaded'
+    });
+    manager.mockData.appointments.push({
+      id: 'a-today',
+      patient_id: 'p-today',
+      patient_name: 'Elena Cruz',
+      age: 30,
+      queue_number: 1,
+      status: 'Waiting',
+      appointment_date: today,
+      appointment_time: '09:00'
+    });
+    manager.mockData.appointments.push({
+      id: 'a-other',
+      patient_id: 'p-other',
+      patient_name: 'Past Patient',
+      appointment_date: '2025-01-01',
+      status: 'Completed'
+    });
+
+    const todayAppts = await manager.getTodayAppointments(today);
+    assert.equal(todayAppts.length, 1);
+    assert.equal(todayAppts[0].name, 'Elena Cruz');
+    assert.equal(todayAppts[0].hpi, undefined);
+
+    const todayPatients = await manager.getTodayPatients(today);
+    assert.equal(todayPatients.length, 1);
+    assert.equal(todayPatients[0].queue_number, 1);
+    assert.equal(todayPatients[0].hpi, undefined);
+
+    const chart = await manager.getPatientChartById('p-today');
+    assert.equal(chart.patient.hpi, 'Very long clinical note that should be lazy-loaded');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -4,9 +4,41 @@ const fs = require('fs');
 const { ServerManager } = require('./server-manager');
 
 let mainWindow;
+let studioWindow = null;
 let manager;
 let tray = null;
 let isQuitting = false;
+
+function openDatabaseStudioWindow() {
+  if (studioWindow && !studioWindow.isDestroyed()) {
+    studioWindow.show();
+    studioWindow.focus();
+    return studioWindow;
+  }
+
+  studioWindow = new BrowserWindow({
+    width: 1320,
+    height: 820,
+    minWidth: 960,
+    minHeight: 620,
+    title: 'Database Studio — OB-Gyne Local Server',
+    backgroundColor: '#f3f6f7',
+    resizable: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    },
+    show: false
+  });
+
+  studioWindow.loadFile(path.join(__dirname, 'studio.html'));
+  studioWindow.once('ready-to-show', () => studioWindow.show());
+  studioWindow.on('closed', () => {
+    studioWindow = null;
+  });
+  return studioWindow;
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -104,7 +136,13 @@ function updateTrayMenu() {
     {
       label: 'Open Portal',
       click: () => {
-        shell.openExternal('http://127.0.0.1:' + manager.portalPort);
+        shell.openExternal(`http://${manager.mdnsHostname}:${manager.portalPort}/clinic`);
+      }
+    },
+    {
+      label: 'Open Database Studio',
+      click: () => {
+        openDatabaseStudioWindow();
       }
     },
     { type: 'separator' },
@@ -122,9 +160,10 @@ function updateTrayMenu() {
 
 app.whenReady().then(async () => {
   manager = new ServerManager({
-    portalPort: 8787,
+    portalPort: 8780,
     databasePort: 5432,
-    dataDirectory: app.getPath('userData')
+    dataDirectory: app.getPath('userData'),
+    mdnsHostname: 'obgyne-clinic.local'
   });
 
   createWindow();
@@ -179,9 +218,21 @@ ipcMain.handle('server:restart', async () => {
   return result;
 });
 ipcMain.handle('server:openPortal', async () => {
-  await shell.openExternal('http://127.0.0.1:' + manager.portalPort);
+  await shell.openExternal(`http://127.0.0.1:${manager.portalPort}/clinic`);
   return true;
 });
+
+// Database Studio window & IPC
+ipcMain.handle('studio:open', () => {
+  openDatabaseStudioWindow();
+  return true;
+});
+ipcMain.handle('studio:listTables', () => manager.studio.listTables());
+ipcMain.handle('studio:queryTable', (_event, opts) => manager.studio.queryTable(opts));
+ipcMain.handle('studio:updateCell', (_event, opts) => manager.studio.updateCell(opts));
+ipcMain.handle('studio:insertRow', (_event, opts) => manager.studio.insertRow(opts));
+ipcMain.handle('studio:deleteRows', (_event, opts) => manager.studio.deleteRows(opts));
+ipcMain.handle('studio:runSql', (_event, opts) => manager.studio.runSql(opts));
 
 // PostgreSQL controls
 ipcMain.handle('database:start', async () => {
@@ -237,13 +288,24 @@ ipcMain.handle('gdrive:config', async () => {
   return JSON.parse(fs.readFileSync(configPath, 'utf8'));
 });
 
-// Online appointment sync
+// Incremental Supabase Sync & Conflict Resolution
 ipcMain.handle('sync:status', () => manager.getSyncStatus());
-ipcMain.handle('sync:configure', async (_event, endpoint, token) => {
-  return manager.configureSync(endpoint, token);
+ipcMain.handle('sync:configure', async (_event, endpoint, token, scheduleEnabled, scheduleTime) => {
+  return manager.configureSync(endpoint, token, scheduleEnabled, scheduleTime);
 });
 ipcMain.handle('sync:now', () => manager.syncAppointments());
 ipcMain.handle('sync:pending', () => manager.getPendingAppointments());
+ipcMain.handle('sync:restoreOrMerge', async (_event, opts) => {
+  return manager.restoreOrMergeCloud(opts);
+});
+ipcMain.handle('sync:conflicts', () => manager.listSyncConflicts());
+ipcMain.handle('sync:resolveConflict', async (_event, conflictId, resolution) => {
+  return manager.resolveSyncConflict(conflictId, resolution);
+});
+
+// Safe Database Offload & Reset Controls
+ipcMain.handle('database:resetTestData', () => manager.resetLocalTestData());
+ipcMain.handle('database:factoryReset', (_event, confirmationText) => manager.factoryResetServer(confirmationText));
 
 // Seed data
 ipcMain.handle('database:seed', async (_event, backupFile) => {
@@ -285,10 +347,9 @@ ipcMain.handle('autostart:set', async (_event, enabled) => {
   return app.getLoginItemSettings();
 });
 
-// Firewall status (placeholder for Windows)
-ipcMain.handle('firewall:status', () => {
-  return { configured: false, message: 'Firewall configuration requires Windows administrator privileges' });
-});
+// Firewall status & setup
+ipcMain.handle('firewall:status', () => manager.getFirewallStatus());
+ipcMain.handle('firewall:configure', () => manager.configureWindowsFirewall());
 
 ipcMain.handle('prototype:notice', async (_event, action) => {
   await dialog.showMessageBox(mainWindow, {

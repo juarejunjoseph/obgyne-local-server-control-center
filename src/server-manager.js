@@ -4,13 +4,30 @@ const os = require('os');
 const fs = require('fs');
 const path = require('path');
 const { spawn, execFile } = require('child_process');
-const { Client } = require('pg');
+const { Pool } = require('pg');
+const { MdnsResponder } = require('./mdns-service');
+const { WsBroadcaster } = require('./ws-broadcaster');
+const { DbStudioService } = require('./db-studio-service');
+const { SyncService } = require('./sync-service');
+
+function classifyDeviceLabel(userAgent = '') {
+  const ua = String(userAgent || '');
+  if (!ua) return 'Clinic Client';
+  if (/Macintosh|Mac OS X/i.test(ua)) return 'Doctor MacBook / Mac';
+  if (/iPad/i.test(ua)) return 'Clinic iPad';
+  if (/iPhone/i.test(ua)) return 'Clinic iPhone';
+  if (/Windows NT/i.test(ua)) return 'Secretary / Clinic PC';
+  if (/Android/i.test(ua)) return 'Android Tablet / Phone';
+  if (/Linux/i.test(ua)) return 'Linux Workstation';
+  return 'Clinic Browser';
+}
 
 class ServerManager {
-  constructor({ portalPort = 8787, databasePort = 5432, dataDirectory } = {}) {
+  constructor({ portalPort = 8780, databasePort = 5432, dataDirectory, mdnsHostname = 'obgyne-clinic.local' } = {}) {
     this.portalPort = portalPort;
     this.databasePort = databasePort;
     this.dataDirectory = dataDirectory || process.cwd();
+    this.mdnsHostname = mdnsHostname;
     this.portalServer = null;
     this.pgProcess = null;
     this.pgDataDir = path.join(this.dataDirectory, 'postgresql', 'data');
@@ -19,6 +36,55 @@ class ServerManager {
     this.activity = [];
     this.startedAt = null;
     this.pgPool = null;
+    this.mockMode = false;
+    this.mockRunning = false;
+    this.mockData = {
+      patients: [],
+      appointments: [],
+      visits: [],
+      clinical_documents: [],
+      clinic_users: [
+        { id: 'doctor1', username: 'doctor', full_name: 'Dr. Test Doctor', role: 'doctor', status: 'Active', permissions: ['all'] },
+        { id: 'secretary1', username: 'secretary', full_name: 'Test Secretary', role: 'staff', status: 'Active', permissions: ['patients', 'charts', 'appointments', 'print'] },
+      ],
+      sync_conflicts: []
+    };
+
+    this.wsBroadcaster = new WsBroadcaster({
+      onLog: (ev, msg) => this.log(ev, msg)
+    });
+
+    this.mdns = new MdnsResponder({
+      hostname: this.mdnsHostname,
+      port: this.portalPort,
+      getIpFn: () => this.getLanAddresses()[0] || '127.0.0.1',
+      onLog: (ev, msg) => this.log(ev, msg)
+    });
+
+    this.studio = new DbStudioService({
+      getPgPool: () => this.pgPool,
+      getMockState: () => ({ mockMode: this.mockMode, mockData: this.mockData }),
+      onDbChange: payload => this.broadcastDbChange(payload),
+      onLog: (ev, msg) => this.log(ev, msg)
+    });
+
+    this.syncService = new SyncService({
+      dataDirectory: this.dataDirectory,
+      getPgPool: () => this.pgPool,
+      getMockState: () => ({ mockMode: this.mockMode, mockData: this.mockData }),
+      createBackupFn: () => this.createBackup(),
+      onDbChange: payload => this.broadcastDbChange(payload),
+      onLog: (ev, msg) => this.log(ev, msg)
+    });
+  }
+
+  broadcastDbChange(payload) {
+    if (this.wsBroadcaster) {
+      this.wsBroadcaster.broadcast({
+        type: 'db:change',
+        ...payload
+      });
+    }
   }
 
   log(event, details) {
@@ -57,7 +123,8 @@ class ServerManager {
 
   recordClient(address, userAgent = '') {
     const ip = this.normalizeAddress(address);
-    this.clients.set(ip, { ip, userAgent, lastSeen: new Date().toISOString() });
+    const deviceLabel = classifyDeviceLabel(userAgent);
+    this.clients.set(ip, { ip, userAgent, deviceLabel, lastSeen: new Date().toISOString() });
   }
 
   activeClients(maxAgeMs = 5 * 60 * 1000) {
@@ -128,12 +195,14 @@ class ServerManager {
     this.mockMode = true;
     this.mockData = {
       patients: [],
+      appointments: [],
       visits: [],
       clinical_documents: [],
       clinic_users: [
         { id: 'doctor1', username: 'doctor', full_name: 'Dr. Test Doctor', role: 'doctor', status: 'Active', permissions: ['all'] },
         { id: 'secretary1', username: 'secretary', full_name: 'Test Secretary', role: 'staff', status: 'Active', permissions: ['patients', 'charts', 'appointments', 'print'] },
       ],
+      sync_conflicts: []
     };
     this.mockPort = this.databasePort;
     // Simulate successful init
@@ -303,7 +372,7 @@ host    all             all             172.16.0.0/12           md5
 
   async initDatabaseSchema() {
     if (!this.pgPool) {
-      this.pgPool = new pg.Pool({
+      this.pgPool = new Pool({
         host: '127.0.0.1',
         port: this.databasePort,
         database: 'postgres',
@@ -326,7 +395,7 @@ host    all             all             172.16.0.0/12           md5
 
     // Connect to obgyne database
     this.pgPool.end();
-    this.pgPool = new pg.Pool({
+    this.pgPool = new Pool({
       host: '127.0.0.1',
       port: this.databasePort,
       database: 'obgyne',
@@ -352,8 +421,45 @@ host    all             all             172.16.0.0/12           md5
       this.log('PostgreSQL', 'Seed support migration applied');
     }
 
+    await this.ensurePerformanceIndexesAndSyncSchema();
+
     // Insert test users
     await this.seedTestUsers();
+  }
+
+  async ensurePerformanceIndexesAndSyncSchema() {
+    if (!this.pgPool) return;
+    const statements = [
+      // Composite indexes for "Today's Patients & Appointments"
+      `CREATE INDEX IF NOT EXISTS idx_appointments_date_status ON public.appointments (appointment_date, status)`,
+      `CREATE INDEX IF NOT EXISTS idx_visits_date_patient ON public.visits (visit_date, patient_id)`,
+      `CREATE INDEX IF NOT EXISTS idx_patients_id_last_visit ON public.patients (id, last_visit_date)`,
+      // Incremental sync support
+      `ALTER TABLE IF EXISTS public.patients ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ`,
+      `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ`,
+      `ALTER TABLE IF EXISTS public.visits ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ`,
+      `ALTER TABLE IF EXISTS public.clinical_documents ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ`,
+      `CREATE TABLE IF NOT EXISTS public.sync_conflicts (
+        id TEXT PRIMARY KEY,
+        table_name TEXT NOT NULL,
+        record_id TEXT NOT NULL,
+        local_record JSONB,
+        cloud_record JSONB,
+        resolved BOOLEAN DEFAULT false,
+        resolution TEXT,
+        resolved_at TIMESTAMPTZ,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      )`
+    ];
+
+    for (const sql of statements) {
+      try {
+        await this.pgPool.query(sql);
+      } catch (e) {
+        this.log('PostgreSQL', `Index/schema note: ${e.message}`);
+      }
+    }
+    this.log('PostgreSQL', 'Performance composite indexes and sync schema verified');
   }
 
   async seedTestUsers() {
@@ -612,8 +718,8 @@ host    all             all             172.16.0.0/12           md5
           return;
         }
 
-        // Static assets
-        if (url.pathname === '/' || url.pathname === '/index.html') {
+        // Static assets (serve portal at / and /clinic)
+        if (url.pathname === '/' || url.pathname === '/index.html' || url.pathname === '/clinic' || url.pathname === '/clinic/') {
           res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
           return res.end(this.portalHtml());
         }
@@ -645,13 +751,115 @@ host    all             all             172.16.0.0/12           md5
       });
 
       server.once('error', reject);
-      server.listen(this.portalPort, '0.0.0.0', () => {
+      this.wsBroadcaster.attach(server);
+      server.listen(this.portalPort, '0.0.0.0', async () => {
         this.portalServer = server;
         this.startedAt = new Date().toISOString();
         this.log('Service', 'Portal started on port ' + this.portalPort);
+        await this.mdns.start();
+        this.syncService.startScheduler();
         resolve(true);
       });
     });
+  }
+
+  async getTodayAppointments(dateStr = null) {
+    const targetDate = dateStr || new Date().toISOString().slice(0, 10);
+    if (this.mockMode) {
+      return (this.mockData.appointments || [])
+        .filter(a => !a.deleted_at && String(a.appointment_date || '').slice(0, 10) === targetDate)
+        .map(a => ({
+          id: a.id,
+          patient_id: a.patient_id,
+          name: a.patient_name || a.name || '',
+          age: a.age ?? null,
+          queue_number: a.queue_number ?? null,
+          status: a.status || 'Scheduled',
+          time: a.appointment_time || a.time || ''
+        }));
+    }
+    if (!this.pgPool) return [];
+    const sql = dateStr
+      ? `SELECT a.id, a.patient_id, COALESCE(p.name, a.patient_name) AS name, p.age,
+                a.queue_number, a.status, a.appointment_time AS time
+         FROM public.appointments a
+         LEFT JOIN public.patients p ON p.id = a.patient_id
+         WHERE a.deleted_at IS NULL AND a.appointment_date = $1::date
+         ORDER BY a.queue_number ASC NULLS LAST, a.appointment_time ASC NULLS LAST`
+      : `SELECT a.id, a.patient_id, COALESCE(p.name, a.patient_name) AS name, p.age,
+                a.queue_number, a.status, a.appointment_time AS time
+         FROM public.appointments a
+         LEFT JOIN public.patients p ON p.id = a.patient_id
+         WHERE a.deleted_at IS NULL AND a.appointment_date = CURRENT_DATE
+         ORDER BY a.queue_number ASC NULLS LAST, a.appointment_time ASC NULLS LAST`;
+    const res = dateStr ? await this.pgPool.query(sql, [dateStr]) : await this.pgPool.query(sql);
+    return res.rows;
+  }
+
+  async getTodayPatients(dateStr = null) {
+    const targetDate = dateStr || new Date().toISOString().slice(0, 10);
+    if (this.mockMode) {
+      const todayAppts = new Map(
+        (this.mockData.appointments || [])
+          .filter(a => !a.deleted_at && String(a.appointment_date || '').slice(0, 10) === targetDate)
+          .map(a => [String(a.patient_id), a])
+      );
+      return (this.mockData.patients || [])
+        .filter(p => !p.deleted_at && (todayAppts.has(String(p.id)) || String(p.last_visit_date || '').slice(0, 10) === targetDate))
+        .map(p => {
+          const appt = todayAppts.get(String(p.id));
+          return {
+            id: p.id,
+            name: p.name,
+            age: p.age ?? null,
+            queue_number: appt?.queue_number ?? null,
+            status: appt?.status || p.patient_status || 'Waiting',
+            time: appt?.appointment_time || ''
+          };
+        });
+    }
+    if (!this.pgPool) return [];
+    const sql = dateStr
+      ? `SELECT DISTINCT ON (p.id)
+                p.id, p.name, p.age, a.queue_number,
+                COALESCE(a.status, p.patient_status) AS status,
+                a.appointment_time AS time
+         FROM public.patients p
+         LEFT JOIN public.appointments a
+           ON a.patient_id = p.id AND a.deleted_at IS NULL AND a.appointment_date = $1::date
+         WHERE p.deleted_at IS NULL
+           AND (a.id IS NOT NULL OR p.last_visit_date = $1::date)
+         ORDER BY p.id, a.queue_number ASC NULLS LAST`
+      : `SELECT DISTINCT ON (p.id)
+                p.id, p.name, p.age, a.queue_number,
+                COALESCE(a.status, p.patient_status) AS status,
+                a.appointment_time AS time
+         FROM public.patients p
+         LEFT JOIN public.appointments a
+           ON a.patient_id = p.id AND a.deleted_at IS NULL AND a.appointment_date = CURRENT_DATE
+         WHERE p.deleted_at IS NULL
+           AND (a.id IS NOT NULL OR p.last_visit_date = CURRENT_DATE)
+         ORDER BY p.id, a.queue_number ASC NULLS LAST`;
+    const res = dateStr ? await this.pgPool.query(sql, [dateStr]) : await this.pgPool.query(sql);
+    return res.rows;
+  }
+
+  async getPatientChartById(patientId) {
+    if (this.mockMode) {
+      const patient = (this.mockData.patients || []).find(p => String(p.id) === String(patientId) && !p.deleted_at);
+      if (!patient) return null;
+      const visits = (this.mockData.visits || []).filter(v => String(v.patient_id) === String(patientId) && !v.deleted_at);
+      const documents = (this.mockData.clinical_documents || []).filter(d => String(d.patient_id) === String(patientId) && !d.deleted_at);
+      return { patient, visits, documents };
+    }
+    if (!this.pgPool) return null;
+    const pRes = await this.pgPool.query(`SELECT * FROM public.patients WHERE id = $1 AND deleted_at IS NULL LIMIT 1`, [patientId]);
+    if (!pRes.rows.length) return null;
+    const [vRes, dRes] = await Promise.all([
+      this.pgPool.query(`SELECT * FROM public.visits WHERE patient_id = $1 AND deleted_at IS NULL ORDER BY visit_date DESC`, [patientId]),
+      this.pgPool.query(`SELECT * FROM public.clinical_documents WHERE patient_id = $1 AND deleted_at IS NULL ORDER BY created_at DESC`, [patientId])
+    ]);
+    return { patient: pRes.rows[0], visits: vRes.rows, documents: dRes.rows };
   }
 
   async handleApiRequest(req, res, url) {
@@ -666,13 +874,42 @@ host    all             all             172.16.0.0/12           md5
           service: 'OB-Gyne Local Portal',
           version: '27.0.0-alpha.28',
           mode: 'clinic-lan',
+          mdns: this.mdns.status(),
           database: { connected: true, ...stats },
         }));
       }
 
+      if (url.pathname === '/api/appointments/today' && req.method === 'GET') {
+        const dateParam = url.searchParams.get('date') || null;
+        const appointments = await this.getTodayAppointments(dateParam);
+        return res.end(JSON.stringify({ ok: true, appointments }));
+      }
+
+      if (url.pathname === '/api/patients/today' && req.method === 'GET') {
+        const dateParam = url.searchParams.get('date') || null;
+        const patients = await this.getTodayPatients(dateParam);
+        return res.end(JSON.stringify({ ok: true, patients }));
+      }
+
+      if (url.pathname.startsWith('/api/patients/') && req.method === 'GET') {
+        const patientId = decodeURIComponent(url.pathname.replace('/api/patients/', ''));
+        const chart = await this.getPatientChartById(patientId);
+        if (!chart) {
+          res.writeHead(404);
+          return res.end(JSON.stringify({ ok: false, error: 'Patient not found' }));
+        }
+        return res.end(JSON.stringify({ ok: true, ...chart }));
+      }
+
       if (url.pathname === '/api/patients' && req.method === 'GET') {
+        if (this.mockMode) {
+          const patients = (this.mockData.patients || [])
+            .filter(p => !p.deleted_at)
+            .map(p => ({ id: p.id, name: p.name, age: p.age, patient_status: p.patient_status, last_visit_date: p.last_visit_date }));
+          return res.end(JSON.stringify({ ok: true, patients }));
+        }
         const result = await this.pgPool.query(
-          "SELECT * FROM public.patients WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 100"
+          "SELECT id, name, age, patient_status, last_visit_date, updated_at FROM public.patients WHERE deleted_at IS NULL ORDER BY updated_at DESC LIMIT 100"
         );
         return res.end(JSON.stringify({ ok: true, patients: result.rows }));
       }
@@ -681,8 +918,8 @@ host    all             all             172.16.0.0/12           md5
         let body = '';
         for await (const chunk of req) body += chunk;
         const data = JSON.parse(body || '{}');
-        // Insert patient logic here
-        return res.end(JSON.stringify({ ok: true, message: 'Patient API not fully implemented' }));
+        const inserted = await this.studio.insertRow({ table: 'patients', row: data });
+        return res.end(JSON.stringify({ ok: true, patient: inserted.row }));
       }
 
       res.writeHead(404);
@@ -693,8 +930,11 @@ host    all             all             172.16.0.0/12           md5
     }
   }
 
-  stopPortal() {
-    if (!this.portalServer) return Promise.resolve(false);
+  async stopPortal() {
+    this.syncService.stopScheduler();
+    await this.mdns.stop();
+    this.wsBroadcaster.closeAll();
+    if (!this.portalServer) return false;
     return new Promise(resolve => {
       this.portalServer.close(() => {
         this.portalServer = null;
@@ -733,21 +973,28 @@ host    all             all             172.16.0.0/12           md5
       dbStats = dbConnected ? await this.getDatabaseStats() : { patients: 0, visits: 0, documents: 0, lastBackup: null };
     }
 
+    const mdnsStatus = this.mdns.status();
+    const syncStatus = await this.syncService.getStatus();
+
     return {
       testMode: true,
       portal: {
         running: Boolean(this.portalServer),
         port: this.portalPort,
-        localUrl: 'http://127.0.0.1:' + this.portalPort,
-        lanUrls: addresses.map(ip => 'http://' + ip + ':' + this.portalPort),
-        startedAt: this.startedAt
+        localUrl: 'http://127.0.0.1:' + this.portalPort + '/clinic',
+        mdnsUrl: mdnsStatus.url,
+        lanUrls: addresses.map(ip => 'http://' + ip + ':' + this.portalPort + '/clinic'),
+        startedAt: this.startedAt,
+        wsClients: this.wsBroadcaster.clientCount()
       },
+      mdns: mdnsStatus,
       database: {
         connected: dbConnected,
         port: this.databasePort,
         label: 'PostgreSQL',
         ...dbStats
       },
+      sync: syncStatus,
       network: { addresses },
       clients: this.activeClients(),
       activity: this.activity
@@ -901,93 +1148,214 @@ ${fileContent}
   }
 
   // ============================================================
-  // Online Appointment Sync
+  // Incremental Supabase Sync & Conflict Resolution
   // ============================================================
 
   async getSyncStatus() {
-    const configPath = path.join(this.dataDirectory, 'sync-config.json');
-  if (!fs.existsSync(configPath)) {
-    return { configured: false, status: 'offline', lastSync: null, pending: 0 };
+    return this.syncService.getStatus();
   }
-  const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-  return {
-    configured: true,
-    status: config.enabled ? 'online' : 'offline',
-    lastSync: config.lastSync || null,
-    pending: config.pendingCount || 0,
-    endpoint: config.endpoint || ''
-  };
-}
 
-async configureSync(endpoint, token) {
-  const config = {
-    endpoint,
-    token,
-    enabled: true,
-    lastSync: null,
-    pendingCount: 0,
-    updatedAt: new Date().toISOString()
-  };
-  const configPath = path.join(this.dataDirectory, 'sync-config.json');
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
-  this.log('Sync', 'Online appointment sync configured');
-  return { ok: true, configured: true };
-}
+  async configureSync(endpoint, token, scheduleEnabled = false, scheduleTime = '18:00') {
+    return this.syncService.configure({ endpoint, token, scheduleEnabled, scheduleTime });
+  }
 
-async syncAppointments() {
-  const configPath = path.join(this.dataDirectory, 'sync-config.json');
-  if (!fs.existsSync(configPath)) throw new Error('Sync not configured');
+  async syncAppointments(options = {}) {
+    return this.syncService.syncIncremental(options);
+  }
 
-  const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-  if (!config.enabled) throw new Error('Sync is disabled');
+  async restoreOrMergeCloud(options = {}) {
+    return this.syncService.restoreOrMerge(options);
+  }
 
-  // Get pending appointments from local database
-  if (!this.pgPool) return { synced: 0, message: 'Database not connected' };
+  async listSyncConflicts() {
+    return this.syncService.listConflicts();
+  }
 
-  try {
-    // Get appointments that haven't been synced
-    const result = await this.pgPool.query(
-      "SELECT * FROM public.appointments WHERE deleted_at IS NULL AND (synced IS NULL OR synced = false) ORDER BY created_at ASC LIMIT 50"
-    );
+  async resolveSyncConflict(conflictId, resolution) {
+    return this.syncService.resolveConflict({ conflictId, resolution });
+  }
 
-    const appointments = result.rows;
-    let synced = 0;
-
-    // Simulate cloud sync (in real implementation, POST to cloud API)
-    for (const appt of appointments) {
-      // Mark as synced
-      await this.pgPool.query(
-        "UPDATE public.appointments SET synced = true, synced_at = NOW() WHERE id = $1",
-        [appt.id]
+  async getPendingAppointments() {
+    if (this.mockMode) {
+      return (this.mockData.appointments || []).filter(
+        a => !a.deleted_at && (!a.last_synced_at || (a.updated_at && Date.parse(a.updated_at) > Date.parse(a.last_synced_at)))
       );
-      synced++;
+    }
+    if (!this.pgPool) return [];
+    try {
+      const result = await this.pgPool.query(
+        "SELECT * FROM public.appointments WHERE deleted_at IS NULL AND (last_synced_at IS NULL OR updated_at > last_synced_at) ORDER BY appointment_date ASC"
+      );
+      return result.rows;
+    } catch {
+      return [];
+    }
+  }
+
+  // ============================================================
+  // Safe Database Offload & Reset Controls (Local-Only)
+  // ============================================================
+
+  async exportRecoveryJsonArchive(prefix = 'obgyne-recovery') {
+    const backupDir = path.join(this.dataDirectory, 'backups');
+    fs.mkdirSync(backupDir, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const file = path.join(backupDir, `${prefix}-${stamp}.json`);
+    const snapshot = {
+      exportedAt: new Date().toISOString(),
+      mode: this.mockMode ? 'mock' : 'postgresql',
+      tables: {}
+    };
+
+    if (this.mockMode) {
+      snapshot.tables = JSON.parse(JSON.stringify(this.mockData));
+    } else if (this.pgPool) {
+      for (const table of ['patients', 'appointments', 'visits', 'clinical_documents', 'clinic_users', 'sync_conflicts']) {
+        try {
+          const res = await this.pgPool.query(`SELECT * FROM public."${table}"`);
+          snapshot.tables[table] = res.rows;
+        } catch {
+          snapshot.tables[table] = [];
+        }
+      }
     }
 
-    // Update config
-    config.lastSync = new Date().toISOString();
-    config.pendingCount = Math.max(0, config.pendingCount - synced);
-    fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
-
-    this.log('Sync', `Appointments synced: ${synced}`);
-    return { synced, lastSync: config.lastSync, pending: config.pendingCount };
-
-  } catch (e) {
-    this.log('Sync', `Sync failed: ${e.message}`);
-    throw e;
+    fs.writeFileSync(file, JSON.stringify(snapshot, null, 2));
+    this.log('Backup', `Recovery archive exported: ${path.basename(file)}`);
+    return file;
   }
-}
 
-async getPendingAppointments() {
-  if (!this.pgPool) return [];
-  try {
-    const result = await this.pgPool.query(
-      "SELECT * FROM public.appointments WHERE deleted_at IS NULL AND (synced IS NULL OR synced = false) ORDER BY appointment_date ASC"
-    );
-    return result.rows;
-  } catch {
-    return [];
+  /**
+   * Option A: Reset Local Test Data
+   * - Exports a timestamped local recovery backup first
+   * - Truncates patients, visits, clinical_documents, appointments, sync_conflicts
+   * - Preserves staff user accounts, roles, Supabase credentials, and server settings
+   */
+  async resetLocalTestData() {
+    let backupFile = null;
+    try {
+      backupFile = !this.mockMode && this.pgPool ? await this.createBackup() : await this.exportRecoveryJsonArchive('obgyne-test-reset-backup');
+    } catch {
+      backupFile = await this.exportRecoveryJsonArchive('obgyne-test-reset-backup');
+    }
+
+    if (this.mockMode) {
+      this.mockData.patients = [];
+      this.mockData.appointments = [];
+      this.mockData.visits = [];
+      this.mockData.clinical_documents = [];
+      this.mockData.sync_conflicts = [];
+    } else if (this.pgPool) {
+      for (const table of ['clinical_documents', 'visits', 'appointments', 'patients', 'sync_conflicts', 'sync_queue']) {
+        try {
+          await this.pgPool.query(`TRUNCATE TABLE public."${table}" CASCADE`);
+        } catch {}
+      }
+    }
+
+    this.log('Reset', `Local test data reset (staff & settings preserved). Backup: ${path.basename(backupFile)}`);
+    this.broadcastDbChange({ table: 'all', action: 'reset_test_data', timestamp: new Date().toISOString() });
+    return { ok: true, backupFile, preservedStaffAndSettings: true };
   }
-}
+
+  /**
+   * Option B: Factory Reset This Server
+   * - Requires typing "RESET"
+   * - Exports a timestamped local recovery backup first
+   * - Wipes all local database records, staff accounts, Supabase credentials, and local server config
+   */
+  async factoryResetServer(confirmationText = '') {
+    if (String(confirmationText).trim() !== 'RESET') {
+      throw new Error('Factory reset requires typing RESET to confirm.');
+    }
+
+    let backupFile = null;
+    try {
+      backupFile = !this.mockMode && this.pgPool ? await this.createBackup() : await this.exportRecoveryJsonArchive('obgyne-factory-reset-backup');
+    } catch {
+      backupFile = await this.exportRecoveryJsonArchive('obgyne-factory-reset-backup');
+    }
+
+    if (this.mockMode) {
+      this.mockData.patients = [];
+      this.mockData.appointments = [];
+      this.mockData.visits = [];
+      this.mockData.clinical_documents = [];
+      this.mockData.clinic_users = [];
+      this.mockData.sync_conflicts = [];
+    } else if (this.pgPool) {
+      for (const table of ['clinical_documents', 'visits', 'appointments', 'patients', 'clinic_users', 'users', 'sync_conflicts', 'sync_queue']) {
+        try {
+          await this.pgPool.query(`TRUNCATE TABLE public."${table}" CASCADE`);
+        } catch {}
+      }
+    }
+
+    // Remove local credential/config files
+    for (const cfg of ['sync-config.json', 'gdrive-config.json', 'server-config.json']) {
+      const cfgPath = path.join(this.dataDirectory, cfg);
+      if (fs.existsSync(cfgPath)) {
+        fs.unlinkSync(cfgPath);
+      }
+    }
+    this.syncService.stopScheduler();
+
+    this.log('Factory Reset', `Server factory reset completed. Recovery backup: ${path.basename(backupFile)}`);
+    this.broadcastDbChange({ table: 'all', action: 'factory_reset', timestamp: new Date().toISOString() });
+    return { ok: true, backupFile, cleanSlate: true };
+  }
+
+  // ============================================================
+  // Windows 11 Firewall Configuration
+  // ============================================================
+
+  async getFirewallStatus() {
+    if (process.platform !== 'win32') {
+      return {
+        configured: false,
+        platform: process.platform,
+        message: 'Windows Firewall rules apply on Windows 11 hosts (TCP ' + this.portalPort + ', UDP 5353).'
+      };
+    }
+    return new Promise(resolve => {
+      execFile('netsh', ['advfirewall', 'firewall', 'show', 'rule', 'name=OB-Gyne Clinic Portal'], (err, stdout) => {
+        const configured = !err && stdout && stdout.includes('OB-Gyne Clinic Portal');
+        resolve({
+          configured,
+          platform: 'win32',
+          message: configured
+            ? `Inbound rules active for TCP ${this.portalPort} and mDNS UDP 5353`
+            : 'Firewall rules not yet configured'
+        });
+      });
+    });
+  }
+
+  async configureWindowsFirewall() {
+    if (process.platform !== 'win32') {
+      return {
+        ok: false,
+        message: 'Firewall rules can only be applied on Windows 11.'
+      };
+    }
+
+    const psScript = path.join(__dirname, '..', 'scripts', 'setup-windows-firewall.ps1');
+    return new Promise((resolve, reject) => {
+      execFile('powershell.exe', [
+        '-NoProfile',
+        '-ExecutionPolicy', 'Bypass',
+        '-File', psScript,
+        '-PortalPort', String(this.portalPort)
+      ], (err, stdout, stderr) => {
+        if (err) {
+          this.log('Firewall', `Firewall setup failed: ${stderr || err.message}`);
+          return reject(new Error(stderr || err.message));
+        }
+        this.log('Firewall', `Configured Windows Firewall for TCP ${this.portalPort} and mDNS UDP 5353`);
+        resolve({ ok: true, output: stdout });
+      });
+    });
+  }
 }
 
 module.exports = { ServerManager };

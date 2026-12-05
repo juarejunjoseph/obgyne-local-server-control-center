@@ -14,4 +14,11 @@ input:checked + .slider:before { transform: translateX(22px); }
 .backup-item small { color: var(--muted); margin-right: 12px; font-size: 11px; }
 .backup-item button.small { padding: 4px 8px; font-size: 11px; font-weight: 600; }
 
+.studio-launch-btn { background: var(--navy); color: #fff; border: 1px solid var(--navy); padding: 9px 15px; font-weight: 800; font-size: 12px; cursor: pointer; }
+.studio-launch-btn:hover { background: var(--teal); border-color: var(--teal); }
+.reset-options { padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
+.reset-card { border: 1px solid #e1e8ea; padding: 12px; background: #fafcfd; }
+.warn-btn { border: 1px solid #c97a00; background: #fff7e6; color: #7a4b00; padding: 8px 12px; font-weight: 700; cursor: pointer; }
+.danger-btn { border: 1px solid var(--red); background: var(--red); color: #fff; padding: 8px 12px; font-weight: 700; cursor: pointer; }
+
 @media(max-width:1150px){.grid.two{grid-template-columns:1fr}.layout{grid-template-columns:190px 1fr}.sidebar{font-size:13px}.metrics{grid-template-columns:repeat(2,1fr)}}

@@ -10,6 +10,16 @@ contextBridge.exposeInMainWorld('controlCenter', {
   startDatabase: () => ipcRenderer.invoke('database:start'),
   stopDatabase: () => ipcRenderer.invoke('database:stop'),
   getDatabaseStats: () => ipcRenderer.invoke('database:stats'),
+  resetLocalTestData: () => ipcRenderer.invoke('database:resetTestData'),
+  factoryResetServer: (confirmationText) => ipcRenderer.invoke('database:factoryReset', confirmationText),
+  // Database Studio
+  openDatabaseStudio: () => ipcRenderer.invoke('studio:open'),
+  studioListTables: () => ipcRenderer.invoke('studio:listTables'),
+  studioQueryTable: (opts) => ipcRenderer.invoke('studio:queryTable', opts),
+  studioUpdateCell: (opts) => ipcRenderer.invoke('studio:updateCell', opts),
+  studioInsertRow: (opts) => ipcRenderer.invoke('studio:insertRow', opts),
+  studioDeleteRows: (opts) => ipcRenderer.invoke('studio:deleteRows', opts),
+  studioRunSql: (opts) => ipcRenderer.invoke('studio:runSql', opts),
   // Backup/Restore
   createBackup: () => ipcRenderer.invoke('backup:create'),
   createTestBackup: () => ipcRenderer.invoke('backup:createTest'),
@@ -30,11 +40,16 @@ contextBridge.exposeInMainWorld('controlCenter', {
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
   // Firewall
   getFirewallStatus: () => ipcRenderer.invoke('firewall:status'),
+  configureFirewall: () => ipcRenderer.invoke('firewall:configure'),
   // Prototype notice
   prototypeNotice: action => ipcRenderer.invoke('prototype:notice', action),
-  // Online appointment sync
+  // Incremental Supabase Sync & Conflict Resolution
   getSyncStatus: () => ipcRenderer.invoke('sync:status'),
-  configureSync: (endpoint, token) => ipcRenderer.invoke('sync:configure', endpoint, token),
+  configureSync: (endpoint, token, scheduleEnabled, scheduleTime) =>
+    ipcRenderer.invoke('sync:configure', endpoint, token, scheduleEnabled, scheduleTime),
   syncNow: () => ipcRenderer.invoke('sync:now'),
-  getPendingAppointments: () => ipcRenderer.invoke('sync:pending')
+  getPendingAppointments: () => ipcRenderer.invoke('sync:pending'),
+  restoreOrMergeCloud: (opts) => ipcRenderer.invoke('sync:restoreOrMerge', opts),
+  listSyncConflicts: () => ipcRenderer.invoke('sync:conflicts'),
+  resolveSyncConflict: (conflictId, resolution) => ipcRenderer.invoke('sync:resolveConflict', conflictId, resolution)
 });
