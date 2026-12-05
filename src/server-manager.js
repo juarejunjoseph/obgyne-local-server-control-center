@@ -1045,6 +1045,66 @@ host    all             all             172.16.0.0/12           md5
     fs.createReadStream(assetPath).pipe(res);
   }
 
+  localPortalBridgeScript() {
+    return `<script>
+(function(){
+  var origAuth = window.authenticateUser;
+  window.authenticateUser = async function(username, password) {
+    try {
+      var res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify({ username: username, password: password })
+      });
+      if (res.ok) {
+        var data = await res.json();
+        if (data && data.ok && data.user) {
+          var u = data.user;
+          var role = (u.role === 'admin' || u.role === 'doctor' || u.role === 'administrator') ? 'administrator' : 'staff';
+          var mapped = {
+            id: u.id,
+            username: u.username,
+            fullName: u.full_name || u.username,
+            role: role,
+            status: 'Active',
+            permissions: role === 'administrator' ? ['*'] : (Array.isArray(u.permissions) ? u.permissions : ['view_patients','add_patients','edit_patients','generate_forms','view_reports']),
+            lastLogin: new Date().toISOString()
+          };
+          if (typeof getUsers === 'function' && typeof saveUsers === 'function') {
+            var list = getUsers();
+            var idx = list.findIndex(function(x){ return String(x.username||'').toLowerCase() === mapped.username.toLowerCase(); });
+            if (idx >= 0) list[idx] = Object.assign({}, list[idx], mapped);
+            else list.push(mapped);
+            saveUsers(list);
+          }
+          if (typeof setCurrentUser === 'function') setCurrentUser(mapped);
+          return mapped;
+        }
+      }
+      if (res.status === 401 && typeof origAuth === 'function') {
+        return await origAuth(username, password);
+      }
+    } catch (e) {
+      if (typeof origAuth === 'function') return await origAuth(username, password);
+    }
+    return null;
+  };
+  try {
+    var proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    var ws = new WebSocket(proto + location.host);
+    ws.onmessage = function(ev) {
+      try {
+        var msg = JSON.parse(ev.data);
+        if (msg && msg.type === 'db:change') {
+          window.dispatchEvent(new CustomEvent('obgyne:db-change', { detail: msg }));
+        }
+      } catch (e) {}
+    };
+  } catch (e) {}
+})();
+</script>`;
+  }
+
   portalHtml() {
     const assets = this.getPortalAssets();
     // Read and serve the actual portal index.html
@@ -1052,6 +1112,12 @@ host    all             all             172.16.0.0/12           md5
       let html = fs.readFileSync(assets.html, 'utf8');
       // Replace version query strings to avoid cache issues during development
       html = html.replace(/\?v=[^"']+/g, '');
+      const bridge = this.localPortalBridgeScript();
+      if (html.includes('</body>')) {
+        html = html.replace('</body>', bridge + '\n</body>');
+      } else {
+        html += bridge;
+      }
       return html;
     } catch (e) {
       return this.demoPortalHtml();
@@ -1072,8 +1138,8 @@ host    all             all             172.16.0.0/12           md5
         const url = new URL(req.url, 'http://localhost');
         const assets = this.getPortalAssets();
 
-        // API endpoints for the portal
-        if (url.pathname.startsWith('/api/')) {
+        // API & local-hub endpoints for the portal (including /.netlify/functions/* shim for local LAN mode)
+        if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/.netlify/functions/') || url.pathname.startsWith('/local-hub/')) {
           await this.handleApiRequest(req, res, url);
           return;
         }
@@ -1222,11 +1288,218 @@ host    all             all             172.16.0.0/12           md5
     return { patient: pRes.rows[0], visits: vRes.rows, documents: dRes.rows };
   }
 
+  async buildLocalPortalSnapshot() {
+    if (this.mockMode) {
+      return {
+        patients: this.mockData.patients || [],
+        charts: this.mockData.clinical_documents || [],
+        appointments: this.mockData.appointments || [],
+        users: (this.mockData.clinic_users || []).map(u => ({
+          id: u.id,
+          username: u.username,
+          fullName: u.full_name || u.username,
+          role: (u.role === 'admin' || u.role === 'doctor' || u.role === 'administrator') ? 'administrator' : 'staff',
+          status: u.status || 'Active',
+          permissions: u.permissions || []
+        })),
+        deletedPatients: [],
+        deletedCharts: [],
+        deletedAppointments: []
+      };
+    }
+
+    if (!this.pgPool) {
+      return { patients: [], charts: [], appointments: [], users: [], deletedPatients: [], deletedCharts: [], deletedAppointments: [] };
+    }
+
+    const [pRes, dRes, aRes, uRes] = await Promise.all([
+      this.pgPool.query(`SELECT * FROM public.patients WHERE deleted_at IS NULL ORDER BY updated_at DESC`),
+      this.pgPool.query(`SELECT * FROM public.clinical_documents WHERE deleted_at IS NULL ORDER BY updated_at DESC`),
+      this.pgPool.query(`SELECT * FROM public.appointments WHERE deleted_at IS NULL ORDER BY appointment_date DESC`),
+      this.pgPool.query(`SELECT id, username, full_name, role, status, permissions, updated_at FROM public.clinic_users`)
+    ]);
+
+    const patients = pRes.rows.map(r => ({
+      id: r.id,
+      recordDate: r.record_date,
+      name: r.name,
+      age: r.age,
+      sex: r.sex,
+      civilStatus: r.civil_status,
+      contact: r.contact,
+      patientStatus: r.patient_status,
+      referredBy: r.referred_by,
+      address: r.address,
+      weight: r.weight,
+      bp: r.bp,
+      bmi: r.bmi,
+      occupation: r.occupation,
+      chiefComplaint: r.chief_complaint,
+      hpi: r.hpi,
+      pmh: r.pmh,
+      obgyn: r.obgyn,
+      obScore: r.ob_score,
+      familyHistory: r.family_history,
+      personalSocial: r.personal_social,
+      obgynHistory: r.obgyn_history,
+      familySocial: r.family_social,
+      physicalExam: r.physical_exam,
+      diagnosis: r.diagnosis,
+      plan: r.plan,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      syncStatus: 'synced'
+    }));
+
+    const charts = dRes.rows.map(r => ({
+      id: r.id,
+      patientId: r.patient_id,
+      visitId: r.visit_id,
+      documentType: r.document_type,
+      title: r.title,
+      documentDate: r.document_date,
+      data: r.data,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      syncStatus: 'synced'
+    }));
+
+    const appointments = aRes.rows.map(r => ({
+      id: r.id,
+      patientId: r.patient_id,
+      patientName: r.patient_name,
+      appointmentDate: r.appointment_date,
+      appointmentTime: r.appointment_time,
+      status: r.status,
+      reason: r.reason,
+      notes: r.notes,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      syncStatus: 'synced'
+    }));
+
+    const users = uRes.rows.map(u => ({
+      id: u.id,
+      username: u.username,
+      fullName: u.full_name || u.username,
+      role: (u.role === 'admin' || u.role === 'doctor' || u.role === 'administrator') ? 'administrator' : 'staff',
+      status: u.status || 'Active',
+      permissions: (u.role === 'admin' || u.role === 'doctor' || u.role === 'administrator') ? ['*'] : (u.permissions || []),
+      updatedAt: u.updated_at
+    }));
+
+    return { patients, charts, appointments, users, deletedPatients: [], deletedCharts: [], deletedAppointments: [] };
+  }
+
+  async applyPortalSyncRecord(payload) {
+    if (!payload || !payload.type || !payload.data) return;
+    const { type, action, data } = payload;
+    const now = new Date().toISOString();
+
+    if (this.mockMode) {
+      this.broadcastDbChange({ table: type, action: action || 'save', recordId: data.id, timestamp: now });
+      return;
+    }
+
+    if (!this.pgPool) return;
+    if (type === 'patient' && data.id) {
+      if (action === 'delete') {
+        await this.pgPool.query(`UPDATE public.patients SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1`, [data.id]);
+      } else {
+        await this.syncService.upsertPgRow(this.pgPool, 'patients', {
+          id: data.id,
+          record_date: data.recordDate || data.record_date || null,
+          name: data.name || '',
+          age: data.age !== '' && data.age !== undefined ? Number(data.age) : null,
+          sex: data.sex || null,
+          civil_status: data.civilStatus || data.civil_status || null,
+          contact: data.contact || null,
+          patient_status: data.patientStatus || data.patient_status || null,
+          referred_by: data.referredBy || data.referred_by || null,
+          address: data.address || null,
+          weight: data.weight !== '' && data.weight !== undefined ? Number(data.weight) : null,
+          bp: data.bp || null,
+          bmi: data.bmi || null,
+          occupation: data.occupation || null,
+          chief_complaint: data.chiefComplaint || data.chief_complaint || null,
+          hpi: data.hpi || null,
+          pmh: data.pmh || [],
+          obgyn: data.obgyn || {},
+          ob_score: data.obScore || data.ob_score || {},
+          family_history: data.familyHistory || data.family_history || {},
+          personal_social: data.personalSocial || data.personal_social || {},
+          obgyn_history: data.obgynHistory || data.obgyn_history || null,
+          family_social: data.familySocial || data.family_social || null,
+          physical_exam: data.physicalExam || data.physical_exam || null,
+          diagnosis: data.diagnosis || null,
+          plan: data.plan || null,
+          updated_at: now
+        });
+      }
+      this.broadcastDbChange({ table: 'patients', action: action || 'save', recordId: data.id, timestamp: now });
+    } else if (type === 'appointment' && data.id) {
+      if (action === 'delete') {
+        await this.pgPool.query(`UPDATE public.appointments SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1`, [data.id]);
+      } else {
+        await this.syncService.upsertPgRow(this.pgPool, 'appointments', {
+          id: data.id,
+          patient_id: data.patientId || data.patient_id,
+          patient_name: data.patientName || data.patient_name || null,
+          appointment_date: data.appointmentDate || data.appointment_date || new Date().toISOString().slice(0, 10),
+          appointment_time: data.appointmentTime || data.appointment_time || null,
+          status: data.status || 'Scheduled',
+          reason: data.reason || null,
+          notes: data.notes || null,
+          updated_at: now
+        });
+      }
+      this.broadcastDbChange({ table: 'appointments', action: action || 'save', recordId: data.id, timestamp: now });
+    }
+  }
+
   async handleApiRequest(req, res, url) {
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'no-store');
 
     try {
+      if (url.pathname === '/.netlify/functions/sync-snapshot' && req.method === 'GET') {
+        const mode = url.searchParams.get('mode') || 'ping';
+        if (mode === 'ping') {
+          return res.end(JSON.stringify({
+            ok: true,
+            mode: 'ping',
+            localHub: true,
+            connected: true,
+            serverTime: new Date().toISOString()
+          }));
+        }
+        const snapshot = await this.buildLocalPortalSnapshot();
+        return res.end(JSON.stringify({
+          ok: true,
+          localHub: true,
+          completeClinicalSnapshot: false,
+          freshFromSupabase: false,
+          ...snapshot
+        }));
+      }
+
+      if (url.pathname === '/.netlify/functions/sync-record' && req.method === 'POST') {
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        const payload = JSON.parse(body || '{}');
+        await this.applyPortalSyncRecord(payload);
+        return res.end(JSON.stringify({ ok: true, localHub: true, syncedAt: new Date().toISOString() }));
+      }
+
+      if (url.pathname === '/local-hub/sync-now' && req.method === 'POST') {
+        try {
+          const result = await this.syncService.syncIncremental();
+          return res.end(JSON.stringify({ ok: true, uploaded: result.synced || 0, remaining: 0 }));
+        } catch (err) {
+          return res.end(JSON.stringify({ ok: true, skipped: true, uploaded: 0, remaining: 0, note: err.message }));
+        }
+      }
+
       if (url.pathname === '/api/health') {
         const stats = await this.getDatabaseStats();
         return res.end(JSON.stringify({

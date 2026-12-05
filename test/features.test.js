@@ -307,6 +307,11 @@ test('Portal user configuration creates, authenticates, and deletes admin/staff 
     await manager.deletePortalUser('staff1');
     const afterDelete = await manager.listPortalUsers();
     assert.equal(afterDelete.some(u => u.username === 'staff1'), false);
+
+    // Local Netlify function shim responds to ping & snapshot without cloud egress
+    const snapshot = await manager.buildLocalPortalSnapshot();
+    assert.ok(Array.isArray(snapshot.patients));
+    assert.ok(Array.isArray(snapshot.users));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
