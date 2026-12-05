@@ -669,6 +669,13 @@ host    all             all             172.16.0.0/12           md5
         created_at timestamptz not null default now(),
         updated_at timestamptz not null default now()
       );
+      CREATE TABLE IF NOT EXISTS public.inventory_records (
+        id text primary key,
+        collection text not null,
+        data jsonb not null default '{}'::jsonb,
+        deleted_at timestamptz,
+        updated_at timestamptz not null default now()
+      );
       CREATE TABLE IF NOT EXISTS public.migration_imports (
         id uuid primary key default gen_random_uuid(),
         source_name text not null,
@@ -1495,10 +1502,16 @@ host    all             all             172.16.0.0/12           md5
 
   async buildLocalPortalSnapshot() {
     if (this.mockMode) {
+      const invGrouped = {};
+      for (const item of (this.mockData.inventory_records || [])) {
+        if (!item || item.deleted_at || !item.collection) continue;
+        if (!invGrouped[item.collection]) invGrouped[item.collection] = [];
+        invGrouped[item.collection].push(item.data);
+      }
       return {
-        patients: this.mockData.patients || [],
-        charts: this.mockData.clinical_documents || [],
-        appointments: this.mockData.appointments || [],
+        patients: (this.mockData.patients || []).filter(p => !p.deleted_at),
+        charts: (this.mockData.clinical_documents || []).filter(c => !c.deleted_at),
+        appointments: (this.mockData.appointments || []).filter(a => !a.deleted_at),
         users: (this.mockData.clinic_users || []).map(u => ({
           id: u.id,
           username: u.username,
@@ -1507,17 +1520,18 @@ host    all             all             172.16.0.0/12           md5
           status: u.status || 'Active',
           permissions: u.permissions || []
         })),
-        deletedPatients: [],
-        deletedCharts: [],
-        deletedAppointments: []
+        inventory: invGrouped,
+        deletedPatients: (this.mockData.patients || []).filter(p => p.deleted_at).map(p => ({ id: p.id })),
+        deletedCharts: (this.mockData.clinical_documents || []).filter(c => c.deleted_at).map(c => ({ id: c.id })),
+        deletedAppointments: (this.mockData.appointments || []).filter(a => a.deleted_at).map(a => ({ id: a.id }))
       };
     }
 
     if (!this.pgPool) {
-      return { patients: [], charts: [], appointments: [], users: [], deletedPatients: [], deletedCharts: [], deletedAppointments: [] };
+      return { patients: [], charts: [], appointments: [], users: [], inventory: {}, deletedPatients: [], deletedCharts: [], deletedAppointments: [] };
     }
 
-    const [pRes, dRes, aRes, uRes] = await Promise.all([
+    const [pRes, dRes, aRes, uRes, delPRes, delDRes, delARes, invRes] = await Promise.all([
       this.pgPool.query(`SELECT * FROM public.patients WHERE deleted_at IS NULL ORDER BY updated_at DESC`),
       this.pgPool.query(`SELECT * FROM public.clinical_documents WHERE deleted_at IS NULL ORDER BY updated_at DESC`),
       this.pgPool.query(`
@@ -1527,7 +1541,11 @@ host    all             all             172.16.0.0/12           md5
         WHERE a.deleted_at IS NULL
         ORDER BY a.appointment_date DESC
       `),
-      this.pgPool.query(`SELECT id, username, full_name, role, status, permissions, updated_at FROM public.clinic_users`)
+      this.pgPool.query(`SELECT id, username, full_name, role, status, permissions, updated_at FROM public.clinic_users`),
+      this.pgPool.query(`SELECT id FROM public.patients WHERE deleted_at IS NOT NULL`),
+      this.pgPool.query(`SELECT id FROM public.clinical_documents WHERE deleted_at IS NOT NULL`),
+      this.pgPool.query(`SELECT id FROM public.appointments WHERE deleted_at IS NOT NULL`),
+      this.pgPool.query(`SELECT collection, data FROM public.inventory_records WHERE deleted_at IS NULL`).catch(() => ({ rows: [] }))
     ]);
 
     const patients = pRes.rows.map(r => ({
@@ -1604,7 +1622,23 @@ host    all             all             172.16.0.0/12           md5
       updatedAt: u.updated_at
     }));
 
-    return { patients, charts, appointments, users, deletedPatients: [], deletedCharts: [], deletedAppointments: [] };
+    const inventory = {};
+    for (const row of invRes.rows) {
+      if (!row.collection) continue;
+      if (!inventory[row.collection]) inventory[row.collection] = [];
+      inventory[row.collection].push(row.data);
+    }
+
+    return {
+      patients,
+      charts,
+      appointments,
+      users,
+      inventory,
+      deletedPatients: delPRes.rows.map(r => ({ id: r.id })),
+      deletedCharts: delDRes.rows.map(r => ({ id: r.id })),
+      deletedAppointments: delARes.rows.map(r => ({ id: r.id }))
+    };
   }
 
   async applyPortalSyncRecord(payload) {
@@ -1634,24 +1668,40 @@ host    all             all             172.16.0.0/12           md5
       if (type === 'patient' && data.id) {
         const list = this.mockData.patients || (this.mockData.patients = []);
         if (action === 'delete') {
-          this.mockData.patients = list.filter(p => p.id !== data.id);
+          list.forEach(p => { if (p.id === data.id) p.deleted_at = now; });
+          (this.mockData.clinical_documents || []).forEach(c => { if ((c.patientId || c.patient_id) === data.id) c.deleted_at = now; });
+          (this.mockData.appointments || []).forEach(a => { if ((a.patientId || a.patient_id) === data.id) a.deleted_at = now; });
         } else {
           const idx = list.findIndex(p => p.id === data.id);
-          const rec = { ...data, updatedAt: now, updated_at: now };
+          const rec = { ...data, deleted_at: null, updatedAt: now, updated_at: now };
           if (idx >= 0) list[idx] = rec; else list.unshift(rec);
         }
       } else if (type === 'patient_delete' && data.id) {
-        this.mockData.patients = (this.mockData.patients || []).filter(p => p.id !== data.id);
+        (this.mockData.patients || []).forEach(p => { if (p.id === data.id) p.deleted_at = now; });
+        (this.mockData.clinical_documents || []).forEach(c => { if ((c.patientId || c.patient_id) === data.id) c.deleted_at = now; });
+        (this.mockData.appointments || []).forEach(a => { if ((a.patientId || a.patient_id) === data.id) a.deleted_at = now; });
       } else if (type === 'chart' && data.id) {
         const list = this.mockData.clinical_documents || (this.mockData.clinical_documents = []);
         const idx = list.findIndex(c => c.id === data.id);
-        const rec = { ...data, updatedAt: now, updated_at: now };
+        const rec = { ...data, deleted_at: action === 'delete' ? now : null, updatedAt: now, updated_at: now };
         if (idx >= 0) list[idx] = rec; else list.unshift(rec);
+      } else if (type === 'chart_delete' && data.id) {
+        (this.mockData.clinical_documents || []).forEach(c => { if (c.id === data.id) c.deleted_at = now; });
       } else if (type === 'appointment' && data.id) {
         const list = this.mockData.appointments || (this.mockData.appointments = []);
         const idx = list.findIndex(a => a.id === data.id);
-        const rec = { ...data, updatedAt: now, updated_at: now };
+        const rec = { ...data, deleted_at: action === 'delete' ? now : null, updatedAt: now, updated_at: now };
         if (idx >= 0) list[idx] = rec; else list.unshift(rec);
+      } else if (type === 'appointment_delete' && data.id) {
+        (this.mockData.appointments || []).forEach(a => { if (a.id === data.id) a.deleted_at = now; });
+      } else if (type === 'inventory_record' && data.collection && data.record) {
+        const list = this.mockData.inventory_records || (this.mockData.inventory_records = []);
+        const rec = data.record;
+        const rid = Object.entries(rec).find(([k, v]) => (/Id$/.test(k) || ['medicineId', 'batchId', 'ledgerId', 'auditLogId', 'id'].includes(k)) && v)?.[1] || crypto.randomUUID();
+        const key = `${data.collection}:${rid}`;
+        const idx = list.findIndex(x => x.id === key);
+        const entry = { id: key, collection: data.collection, data: rec, deleted_at: action === 'delete' ? now : null };
+        if (idx >= 0) list[idx] = entry; else list.push(entry);
       }
       this.broadcastDbChange({ table: type, action: action || 'save', recordId: data.id, timestamp: now });
       return;
@@ -1670,6 +1720,10 @@ host    all             all             172.16.0.0/12           md5
 
     if (type === 'patient_delete' && data.id) {
       await this.pgPool.query(`UPDATE public.patients SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1`, [data.id]);
+      await this.pgPool.query(`UPDATE public.clinical_documents SET deleted_at = NOW(), updated_at = NOW() WHERE patient_id = $1`, [data.id]);
+      await this.pgPool.query(`UPDATE public.visits SET deleted_at = NOW(), updated_at = NOW() WHERE patient_id = $1`, [data.id]);
+      await this.pgPool.query(`UPDATE public.appointments SET deleted_at = NOW(), updated_at = NOW() WHERE patient_id = $1`, [data.id]);
+      this.log('Portal Sync', `Deleted patient ${data.id} and related records in PostgreSQL`);
       this.broadcastDbChange({ table: 'patients', action: 'delete', recordId: data.id, timestamp: now });
       return;
     }
@@ -1769,6 +1823,22 @@ host    all             all             172.16.0.0/12           md5
       }
       this.log('Portal Sync', `Saved appointment ${data.id} to PostgreSQL`);
       this.broadcastDbChange({ table: 'appointments', action: action || 'save', recordId: data.id, timestamp: now });
+    } else if (type === 'inventory_record' && data.collection && data.record) {
+      const rec = data.record;
+      const rid = Object.entries(rec).find(([k, v]) => (/Id$/.test(k) || ['medicineId', 'batchId', 'ledgerId', 'auditLogId', 'id'].includes(k)) && v)?.[1] || crypto.randomUUID();
+      const key = `${data.collection}:${rid}`;
+      if (action === 'delete') {
+        await this.pgPool.query(`UPDATE public.inventory_records SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1`, [key]);
+      } else {
+        await this.pgPool.query(
+          `INSERT INTO public.inventory_records (id, collection, data, deleted_at, updated_at)
+           VALUES ($1, $2, $3, NULL, NOW())
+           ON CONFLICT (id) DO UPDATE SET collection = EXCLUDED.collection, data = EXCLUDED.data, deleted_at = NULL, updated_at = NOW()`,
+          [key, data.collection, JSON.stringify(rec)]
+        );
+      }
+      this.log('Inventory Sync', `Saved ${data.collection} (${rid}) to PostgreSQL`);
+      this.broadcastDbChange({ table: 'inventory_records', collection: data.collection, action: action || 'save', recordId: rid, timestamp: now });
     } else if (type === 'user' && data.username) {
       await this.savePortalUser({
         id: data.id,

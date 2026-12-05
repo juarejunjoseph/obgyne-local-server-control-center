@@ -351,6 +351,41 @@ test('Portal sync-record handler persists patient and updates snapshot revision 
     assert.equal(snapJson.ok, true);
     assert.equal(snapJson.patients.length, 1);
     assert.equal(snapJson.patients[0].name, 'MacBook Created Patient');
+
+    // Inventory, Physical Count, and Dispensing sync via inventory_record
+    const invReq = Readable.from([JSON.stringify({
+      type: 'inventory_record',
+      action: 'save',
+      data: {
+        collection: 'MedicationLibrary',
+        record: { medicineId: 'MED-001', genericName: 'Ferrous Sulfate', status: 'Active' }
+      }
+    })]);
+    invReq.method = 'POST';
+    const invRes = makeRes();
+    await manager.handleApiRequest(invReq, invRes, new URL('http://localhost/.netlify/functions/sync-record'));
+    assert.equal(invRes.json().ok, true);
+
+    // Chart and patient deletions propagate via deletedCharts & deletedPatients
+    const delPatReq = Readable.from([JSON.stringify({
+      type: 'patient_delete',
+      action: 'delete',
+      data: { id: 'pat-lan-1' }
+    })]);
+    delPatReq.method = 'POST';
+    const delPatRes = makeRes();
+    await manager.handleApiRequest(delPatReq, delPatRes, new URL('http://localhost/.netlify/functions/sync-record'));
+    assert.equal(delPatRes.json().ok, true);
+
+    const afterSnapReq = { method: 'GET' };
+    const afterSnapRes = makeRes();
+    await manager.handleApiRequest(afterSnapReq, afterSnapRes, new URL('http://localhost/.netlify/functions/sync-snapshot?mode=clinical'));
+    const afterSnap = afterSnapRes.json();
+    assert.equal(afterSnap.patients.length, 0);
+    assert.equal(afterSnap.deletedPatients.length, 1);
+    assert.equal(afterSnap.deletedPatients[0].id, 'pat-lan-1');
+    assert.equal(afterSnap.inventory.MedicationLibrary.length, 1);
+    assert.equal(afterSnap.inventory.MedicationLibrary[0].genericName, 'Ferrous Sulfate');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
