@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const http = require('http');
 const net = require('net');
 const os = require('os');
@@ -518,24 +519,31 @@ host    all             all             172.16.0.0/12           md5
     this.pgAuthPaused = false;
     this.lastStatsError = null;
 
-    // Run schema from active portal directory (or dev repo) if available
+    // Always ensure core clinic tables exist FIRST so Supabase-only RLS policies in schema.sql never block table creation
+    await this.ensureCoreClinicSchema();
+
+    // Run schema / migrations from active portal directory if available (ignore Supabase-only RLS/auth errors on local PG)
     const portalDir = this.portalUpdater.resolveActivePortalDir();
     const schemaPath = path.join(portalDir, 'database', 'schema.sql');
     if (fs.existsSync(schemaPath)) {
-      const schema = fs.readFileSync(schemaPath, 'utf8');
-      await this.pgPool.query(schema);
-      this.log('PostgreSQL', 'Schema applied successfully');
+      try {
+        const schema = fs.readFileSync(schemaPath, 'utf8');
+        await this.pgPool.query(schema);
+        this.log('PostgreSQL', 'Portal schema applied successfully');
+      } catch (e) {
+        this.log('PostgreSQL', `Portal schema note (core tables active): ${e.message}`);
+      }
     }
 
-    // Ensure core clinic tables exist even before portal repo is downloaded
-    await this.ensureCoreClinicSchema();
-
-    // Run seed support migration
     const supportPath = path.join(portalDir, 'database', 'migrations', '002_backup_seed_support.sql');
     if (fs.existsSync(supportPath)) {
-      const support = fs.readFileSync(supportPath, 'utf8');
-      await this.pgPool.query(support);
-      this.log('PostgreSQL', 'Seed support migration applied');
+      try {
+        const support = fs.readFileSync(supportPath, 'utf8');
+        await this.pgPool.query(support);
+        this.log('PostgreSQL', 'Seed support migration applied');
+      } catch (e) {
+        this.log('PostgreSQL', `Seed support note: ${e.message}`);
+      }
     }
 
     await this.ensurePerformanceIndexesAndSyncSchema();
@@ -767,6 +775,10 @@ host    all             all             172.16.0.0/12           md5
         lastBackup,
       };
     } catch (e) {
+      if (/does not exist/i.test(e.message)) {
+        await this.ensureCoreClinicSchema();
+        await this.ensurePerformanceIndexesAndSyncSchema();
+      }
       if (/SASL|password|authentication/i.test(e.message)) {
         this.pgAuthPaused = true;
       }
@@ -1227,6 +1239,23 @@ host    all             all             172.16.0.0/12           md5
         }));
       }
 
+      if (url.pathname === '/api/auth/login' && req.method === 'POST') {
+        let body = '';
+        for await (const chunk of req) body += chunk;
+        const { username, password } = JSON.parse(body || '{}');
+        const user = await this.authenticatePortalUser(username, password);
+        if (!user) {
+          res.writeHead(401);
+          return res.end(JSON.stringify({ ok: false, error: 'Invalid username or password' }));
+        }
+        return res.end(JSON.stringify({ ok: true, user }));
+      }
+
+      if (url.pathname === '/api/users' && req.method === 'GET') {
+        const users = await this.listPortalUsers();
+        return res.end(JSON.stringify({ ok: true, users }));
+      }
+
       if (url.pathname === '/api/appointments/today' && req.method === 'GET') {
         const dateParam = url.searchParams.get('date') || null;
         const appointments = await this.getTodayAppointments(dateParam);
@@ -1563,6 +1592,175 @@ host    all             all             172.16.0.0/12           md5
     this.log('Factory Reset', `Server factory reset completed. Recovery backup: ${path.basename(backupFile)}`);
     this.broadcastDbChange({ table: 'all', action: 'factory_reset', timestamp: new Date().toISOString() });
     return { ok: true, backupFile, cleanSlate: true };
+  }
+
+  // ============================================================
+  // Clinic Portal User Configuration (Admin / Doctor / Staff)
+  // ============================================================
+
+  hashUserPassword(password) {
+    const salt = crypto.randomBytes(16).toString('hex');
+    const derived = crypto.scryptSync(String(password), salt, 32).toString('hex');
+    return `scrypt:${salt}:${derived}`;
+  }
+
+  verifyUserPassword(password, storedHash) {
+    if (!storedHash) return false;
+    const raw = String(password || '');
+    if (storedHash.startsWith('scrypt:')) {
+      const [, salt, hex] = storedHash.split(':');
+      if (!salt || !hex) return false;
+      const derived = crypto.scryptSync(raw, salt, 32);
+      const target = Buffer.from(hex, 'hex');
+      return derived.length === target.length && crypto.timingSafeEqual(derived, target);
+    }
+    if (storedHash.startsWith('sha256:')) {
+      const digest = crypto.createHash('sha256').update(raw).digest('hex');
+      return digest === storedHash.slice(7);
+    }
+    return raw === storedHash;
+  }
+
+  defaultPermissionsForRole(role) {
+    const r = String(role || 'staff').toLowerCase();
+    if (r === 'admin' || r === 'doctor') return ['all'];
+    return ['patients', 'charts', 'appointments', 'print'];
+  }
+
+  async listPortalUsers() {
+    if (this.mockMode) {
+      return (this.mockData.clinic_users || []).map(u => ({
+        id: u.id,
+        username: u.username,
+        full_name: u.full_name,
+        role: u.role,
+        status: u.status,
+        hasPassword: Boolean(u.legacy_password_hash)
+      }));
+    }
+    if (!this.pgPool) return [];
+    try {
+      const res = await this.pgPool.query(
+        `SELECT id, username, full_name, role, status, (legacy_password_hash IS NOT NULL AND legacy_password_hash <> '') AS has_password
+         FROM public.clinic_users
+         ORDER BY role ASC, username ASC`
+      );
+      return res.rows.map(r => ({
+        id: r.id,
+        username: r.username,
+        full_name: r.full_name,
+        role: r.role,
+        status: r.status,
+        hasPassword: Boolean(r.has_password)
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  async savePortalUser({ id, username, fullName, role = 'staff', password = '', status = 'Active' } = {}) {
+    const cleanUsername = String(username || '').trim().toLowerCase();
+    if (!cleanUsername) throw new Error('Username is required');
+    const cleanRole = String(role || 'staff').trim().toLowerCase();
+    const cleanName = String(fullName || cleanUsername).trim();
+    const permissions = this.defaultPermissionsForRole(cleanRole);
+    const userId = id || cleanUsername;
+    const passwordHash = password ? this.hashUserPassword(password) : null;
+
+    if (this.mockMode) {
+      const list = this.mockData.clinic_users || (this.mockData.clinic_users = []);
+      const existing = list.find(u => u.id === userId || u.username === cleanUsername);
+      if (existing) {
+        existing.username = cleanUsername;
+        existing.full_name = cleanName;
+        existing.role = cleanRole;
+        existing.status = status;
+        existing.permissions = permissions;
+        if (passwordHash) existing.legacy_password_hash = passwordHash;
+      } else {
+        list.push({
+          id: userId,
+          username: cleanUsername,
+          full_name: cleanName,
+          role: cleanRole,
+          status,
+          permissions,
+          legacy_password_hash: passwordHash
+        });
+      }
+      this.log('Users', `Saved portal user "${cleanUsername}" (${cleanRole})`);
+      return { ok: true, username: cleanUsername, role: cleanRole };
+    }
+
+    if (!this.pgPool) throw new Error('Database not connected');
+    await this.ensureCoreClinicSchema();
+
+    if (passwordHash) {
+      await this.pgPool.query(
+        `INSERT INTO public.clinic_users (id, username, full_name, role, status, permissions, legacy_password_hash, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
+         ON CONFLICT (username) DO UPDATE SET
+           full_name = EXCLUDED.full_name,
+           role = EXCLUDED.role,
+           status = EXCLUDED.status,
+           permissions = EXCLUDED.permissions,
+           legacy_password_hash = EXCLUDED.legacy_password_hash,
+           updated_at = NOW()`,
+        [userId, cleanUsername, cleanName, cleanRole, status, JSON.stringify(permissions), passwordHash]
+      );
+    } else {
+      await this.pgPool.query(
+        `INSERT INTO public.clinic_users (id, username, full_name, role, status, permissions, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, NOW(), NOW())
+         ON CONFLICT (username) DO UPDATE SET
+           full_name = EXCLUDED.full_name,
+           role = EXCLUDED.role,
+           status = EXCLUDED.status,
+           permissions = EXCLUDED.permissions,
+           updated_at = NOW()`,
+        [userId, cleanUsername, cleanName, cleanRole, status, JSON.stringify(permissions)]
+      );
+    }
+
+    this.log('Users', `Saved portal user "${cleanUsername}" (${cleanRole})`);
+    this.broadcastDbChange({ table: 'clinic_users', action: 'upsert', recordId: userId, timestamp: new Date().toISOString() });
+    return { ok: true, username: cleanUsername, role: cleanRole };
+  }
+
+  async deletePortalUser(id) {
+    if (!id) throw new Error('User ID is required');
+    if (this.mockMode) {
+      this.mockData.clinic_users = (this.mockData.clinic_users || []).filter(u => u.id !== id);
+      return { ok: true };
+    }
+    if (!this.pgPool) throw new Error('Database not connected');
+    await this.pgPool.query(`DELETE FROM public.clinic_users WHERE id = $1`, [id]);
+    this.log('Users', `Deleted portal user ${id}`);
+    return { ok: true };
+  }
+
+  async authenticatePortalUser(username, password) {
+    const cleanUsername = String(username || '').trim().toLowerCase();
+    if (!cleanUsername) return null;
+
+    if (this.mockMode) {
+      const u = (this.mockData.clinic_users || []).find(x => x.username.toLowerCase() === cleanUsername && x.status === 'Active');
+      if (!u || !this.verifyUserPassword(password, u.legacy_password_hash)) return null;
+      return { id: u.id, username: u.username, full_name: u.full_name, role: u.role, permissions: u.permissions };
+    }
+
+    if (!this.pgPool) return null;
+    const res = await this.pgPool.query(
+      `SELECT id, username, full_name, role, status, permissions, legacy_password_hash
+       FROM public.clinic_users
+       WHERE lower(username) = $1 AND status = 'Active'
+       LIMIT 1`,
+      [cleanUsername]
+    );
+    const u = res.rows[0];
+    if (!u || !this.verifyUserPassword(password, u.legacy_password_hash)) return null;
+    await this.pgPool.query(`UPDATE public.clinic_users SET last_login = NOW() WHERE id = $1`, [u.id]).catch(() => {});
+    return { id: u.id, username: u.username, full_name: u.full_name, role: u.role, permissions: u.permissions };
   }
 
   // ============================================================

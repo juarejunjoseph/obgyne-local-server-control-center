@@ -248,6 +248,11 @@ ipcMain.handle('database:stop', async () => {
 ipcMain.handle('database:stats', () => manager.getDatabaseStats());
 ipcMain.handle('database:configure', (_event, opts) => manager.configurePostgreSQLCredentials(opts));
 
+// Clinic Portal User Configuration
+ipcMain.handle('users:list', () => manager.listPortalUsers());
+ipcMain.handle('users:save', (_event, opts) => manager.savePortalUser(opts));
+ipcMain.handle('users:delete', (_event, id) => manager.deletePortalUser(id));
+
 // Backup/Restore
 ipcMain.handle('backup:create', () => manager.createBackup());
 ipcMain.handle('backup:createTest', () => manager.createTestBackup());

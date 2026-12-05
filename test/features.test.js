@@ -288,3 +288,26 @@ test('pullFromSupabase initializes an empty local database from Supabase REST ta
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Portal user configuration creates, authenticates, and deletes admin/staff logins', async () => {
+  const { manager, dir } = makeTempManager();
+  try {
+    await manager.savePortalUser({ username: 'admin', fullName: 'Clinic Admin', role: 'admin', password: 'AdminPass123!' });
+    await manager.savePortalUser({ username: 'staff1', fullName: 'Front Desk', role: 'staff', password: 'StaffPass123!' });
+
+    const users = await manager.listPortalUsers();
+    assert.ok(users.some(u => u.username === 'admin' && u.role === 'admin' && u.hasPassword));
+    assert.ok(users.some(u => u.username === 'staff1' && u.role === 'staff' && u.hasPassword));
+
+    const authedAdmin = await manager.authenticatePortalUser('admin', 'AdminPass123!');
+    assert.equal(authedAdmin.role, 'admin');
+    const badLogin = await manager.authenticatePortalUser('admin', 'wrong');
+    assert.equal(badLogin, null);
+
+    await manager.deletePortalUser('staff1');
+    const afterDelete = await manager.listPortalUsers();
+    assert.equal(afterDelete.some(u => u.username === 'staff1'), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

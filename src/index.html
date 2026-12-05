@@ -84,7 +84,7 @@
             <button id="dbStopButton">Stop database</button>
             <button id="openStudioButton">Open Database Studio</button>
           </div>
-          <div class="pg-auth-row">
+          <div id="pgAuthRow" class="pg-auth-row hidden">
             <input id="pgUserInput" type="text" value="postgres" placeholder="User" style="width:105px">
             <input id="pgPasswordInput" type="password" placeholder="Local PostgreSQL password">
             <button id="pgConnectButton">Connect</button>
@@ -162,6 +162,47 @@
             </div>
           </div>
           <div class="small-note" style="padding-top:8px">Boots immediately from local PostgreSQL. Syncs only modified records (updated_at &gt; last_synced_at).</div>
+        </section>
+      </div>
+
+      <!-- Row 4.5: Clinic Portal Users (Admin / Doctor & Staff) -->
+      <div id="section-users" class="grid one" style="margin-bottom:16px">
+        <section class="panel">
+          <div class="panel-title">Clinic Portal Users (Admin / Doctor &amp; Staff Login)</div>
+          <div class="sync-grid">
+            <div class="sync-config-box">
+              <div class="sync-subhead">Add / Update Portal User</div>
+              <div class="form-field">
+                <label for="portalUsernameInput">Username</label>
+                <input id="portalUsernameInput" type="text" placeholder="admin, doctor, or secretary">
+              </div>
+              <div class="form-field">
+                <label for="portalFullNameInput">Full Name</label>
+                <input id="portalFullNameInput" type="text" placeholder="Dr. Maria Santos">
+              </div>
+              <div class="form-field">
+                <label for="portalRoleSelect">Role</label>
+                <select id="portalRoleSelect" style="width:100%;padding:8px 10px;border:1px solid #b5c6cb;font-size:13px;background:#fff">
+                  <option value="admin">Admin</option>
+                  <option value="doctor">Doctor</option>
+                  <option value="staff" selected>Staff / Secretary</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label for="portalUserPasswordInput">Password</label>
+                <input id="portalUserPasswordInput" type="password" placeholder="Set login password">
+              </div>
+              <div class="button-row" style="padding:8px 0 0">
+                <button id="savePortalUserButton" class="primary">Save user</button>
+                <span id="portalUserMessage" class="small-note" style="padding:0;align-self:center"></span>
+              </div>
+            </div>
+
+            <div>
+              <div class="sync-subhead" style="padding:11px 15px 4px">Configured Portal Accounts</div>
+              <div id="portalUserList" class="client-list"><div class="empty">Loading users…</div></div>
+            </div>
+          </div>
         </section>
       </div>
 

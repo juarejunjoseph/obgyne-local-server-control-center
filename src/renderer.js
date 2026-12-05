@@ -52,6 +52,9 @@ async function refresh() {
       $('dbLastBackup').textContent = status.database.lastBackup
         ? new Date(status.database.lastBackup).toLocaleString()
         : '—';
+      if ($('pgAuthRow')) {
+        $('pgAuthRow').classList.toggle('hidden', !status.database.authRequired);
+      }
       if ($('pgAuthMessage')) {
         $('pgAuthMessage').textContent = status.database.authRequired
           ? 'PostgreSQL password required — enter your postgres password above and click Connect.'
@@ -417,7 +420,56 @@ $('resolveConflictsButton').addEventListener('click', async () => {
   refresh();
 });
 
+// Portal Users management
+async function refreshPortalUsers() {
+  if (!$('portalUserList')) return;
+  try {
+    const users = await window.controlCenter.listPortalUsers();
+    $('portalUserList').innerHTML = users.length
+      ? users.map(u => `
+          <div class="backup-item">
+            <span><strong>${u.username}</strong> (${u.role}) — ${u.full_name || 'No name'}</span>
+            <small>${u.hasPassword ? 'Password set' : 'No password'}</small>
+            <button class="small" data-delete-user="${u.id}">Delete</button>
+          </div>
+        `).join('')
+      : '<div class="empty">No portal users yet. Create an Admin and Staff account on the left.</div>';
+
+    document.querySelectorAll('[data-delete-user]').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        if (confirm(`Delete portal user "${btn.dataset.deleteUser}"?`)) {
+          await window.controlCenter.deletePortalUser(btn.dataset.deleteUser);
+          refreshPortalUsers();
+        }
+      });
+    });
+  } catch {}
+}
+
+if ($('savePortalUserButton')) {
+  $('savePortalUserButton').addEventListener('click', async () => {
+    const username = $('portalUsernameInput').value.trim();
+    const fullName = $('portalFullNameInput').value.trim();
+    const role = $('portalRoleSelect').value;
+    const password = $('portalUserPasswordInput').value;
+    if (!username) {
+      $('portalUserMessage').textContent = 'Username is required.';
+      return;
+    }
+    try {
+      await window.controlCenter.savePortalUser({ username, fullName, role, password });
+      $('portalUserMessage').textContent = `Saved user "${username}".`;
+      $('portalUserPasswordInput').value = '';
+      refreshPortalUsers();
+    } catch (e) {
+      $('portalUserMessage').textContent = 'Save failed: ' + e.message;
+    }
+  });
+}
+
 refresh();
+refreshPortalUsers();
 updateSyncStatus();
 setInterval(refresh, 2500);
+setInterval(refreshPortalUsers, 10000);
 setInterval(updateSyncStatus, 10000);

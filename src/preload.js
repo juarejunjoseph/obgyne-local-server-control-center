@@ -11,6 +11,10 @@ contextBridge.exposeInMainWorld('controlCenter', {
   stopDatabase: () => ipcRenderer.invoke('database:stop'),
   getDatabaseStats: () => ipcRenderer.invoke('database:stats'),
   configureDatabase: (opts) => ipcRenderer.invoke('database:configure', opts),
+  // Clinic Portal Users
+  listPortalUsers: () => ipcRenderer.invoke('users:list'),
+  savePortalUser: (opts) => ipcRenderer.invoke('users:save', opts),
+  deletePortalUser: (id) => ipcRenderer.invoke('users:delete', id),
   resetLocalTestData: () => ipcRenderer.invoke('database:resetTestData'),
   factoryResetServer: (confirmationText) => ipcRenderer.invoke('database:factoryReset', confirmationText),
   // Database Studio
