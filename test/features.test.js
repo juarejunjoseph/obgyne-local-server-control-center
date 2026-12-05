@@ -317,6 +317,36 @@ test('Portal user configuration creates, authenticates, and deletes admin/staff 
   }
 });
 
+test('Portal HTTP sync-record persists patient and updates snapshot revision for other browsers', async () => {
+  const { manager, dir } = makeTempManager();
+  try {
+    await manager.startPortal();
+    const port = manager.portalServer.address().port;
+
+    const saveRes = await fetch(`http://127.0.0.1:${port}/.netlify/functions/sync-record`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: 'patient',
+        action: 'save',
+        data: { id: 'pat-lan-1', name: 'MacBook Created Patient', age: '' }
+      })
+    });
+    const saveJson = await saveRes.json();
+    assert.equal(saveJson.ok, true);
+    assert.equal(saveJson.cloudSynced, true);
+
+    const snapRes = await fetch(`http://127.0.0.1:${port}/.netlify/functions/sync-snapshot?mode=clinical`);
+    const snapJson = await snapRes.json();
+    assert.equal(snapJson.ok, true);
+    assert.equal(snapJson.patients.length, 1);
+    assert.equal(snapJson.patients[0].name, 'MacBook Created Patient');
+  } finally {
+    await manager.stopPortal();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Pre-import and pre-merge diff previews calculate new vs existing rows accurately', async () => {
   const { manager, dir } = makeTempManager();
   const originalFetch = global.fetch;

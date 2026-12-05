@@ -31,6 +31,7 @@ class ServerManager {
     this.dataDirectory = dataDirectory || process.cwd();
     this.mdnsHostname = mdnsHostname;
     this.portalServer = null;
+    this.sseClients = new Set();
     this.pgProcess = null;
     this.pgDataDir = path.join(this.dataDirectory, 'postgresql', 'data');
     this.pgBinDir = path.join(this.dataDirectory, 'postgresql', 'bin');
@@ -95,6 +96,16 @@ class ServerManager {
         type: 'db:change',
         ...payload
       });
+    }
+    if (this.sseClients && this.sseClients.size > 0) {
+      const msg = `event: change\ndata: ${JSON.stringify({ revision: this.lastDbChangeRevision, ...payload })}\n\n`;
+      for (const clientRes of [...this.sseClients]) {
+        try {
+          clientRes.write(msg);
+        } catch {
+          this.sseClients.delete(clientRes);
+        }
+      }
     }
   }
 
@@ -1319,6 +1330,19 @@ host    all             all             172.16.0.0/12           md5
         const url = new URL(req.url, 'http://localhost');
         const assets = this.getPortalAssets();
 
+        // SSE real-time change stream for connected clinic browsers
+        if (url.pathname === '/local-hub/events') {
+          res.writeHead(200, {
+            'Content-Type': 'text/event-stream; charset=utf-8',
+            'Cache-Control': 'no-cache, no-store',
+            'Connection': 'keep-alive'
+          });
+          res.write(': connected\n\n');
+          this.sseClients.add(res);
+          req.on('close', () => this.sseClients.delete(res));
+          return;
+        }
+
         // API & local-hub endpoints for the portal (including /.netlify/functions/* shim for local LAN mode)
         if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/.netlify/functions/') || url.pathname.startsWith('/local-hub/')) {
           await this.handleApiRequest(req, res, url);
@@ -1588,12 +1612,62 @@ host    all             all             172.16.0.0/12           md5
     const { type, action, data } = payload;
     const now = new Date().toISOString();
 
+    const toNullableInt = v => {
+      if (v === '' || v === null || v === undefined) return null;
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.round(n) : null;
+    };
+    const toNullableNum = v => {
+      if (v === '' || v === null || v === undefined) return null;
+      const n = Number(v);
+      return Number.isFinite(n) ? n : null;
+    };
+    const toNullableDate = v => {
+      if (!v) return null;
+      const s = String(v).trim();
+      if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+      const parsed = Date.parse(s);
+      return Number.isNaN(parsed) ? null : new Date(parsed).toISOString().slice(0, 10);
+    };
+
     if (this.mockMode) {
+      if (type === 'patient' && data.id) {
+        const list = this.mockData.patients || (this.mockData.patients = []);
+        if (action === 'delete') {
+          this.mockData.patients = list.filter(p => p.id !== data.id);
+        } else {
+          const idx = list.findIndex(p => p.id === data.id);
+          const rec = { ...data, updatedAt: now, updated_at: now };
+          if (idx >= 0) list[idx] = rec; else list.unshift(rec);
+        }
+      } else if (type === 'patient_delete' && data.id) {
+        this.mockData.patients = (this.mockData.patients || []).filter(p => p.id !== data.id);
+      } else if (type === 'chart' && data.id) {
+        const list = this.mockData.clinical_documents || (this.mockData.clinical_documents = []);
+        const idx = list.findIndex(c => c.id === data.id);
+        const rec = { ...data, updatedAt: now, updated_at: now };
+        if (idx >= 0) list[idx] = rec; else list.unshift(rec);
+      } else if (type === 'appointment' && data.id) {
+        const list = this.mockData.appointments || (this.mockData.appointments = []);
+        const idx = list.findIndex(a => a.id === data.id);
+        const rec = { ...data, updatedAt: now, updated_at: now };
+        if (idx >= 0) list[idx] = rec; else list.unshift(rec);
+      }
       this.broadcastDbChange({ table: type, action: action || 'save', recordId: data.id, timestamp: now });
       return;
     }
 
-    if (!this.pgPool) return;
+    if (!this.pgPool) throw new Error('PostgreSQL database is not connected');
+    await this.ensureCoreClinicSchema();
+
+    const ensureParentPatient = async (patientId, fallbackName = 'Patient') => {
+      if (!patientId) return;
+      await this.pgPool.query(
+        `INSERT INTO public.patients (id, name, created_at, updated_at) VALUES ($1, $2, NOW(), NOW()) ON CONFLICT (id) DO NOTHING`,
+        [patientId, fallbackName]
+      );
+    };
+
     if (type === 'patient_delete' && data.id) {
       await this.pgPool.query(`UPDATE public.patients SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1`, [data.id]);
       this.broadcastDbChange({ table: 'patients', action: 'delete', recordId: data.id, timestamp: now });
@@ -1618,18 +1692,18 @@ host    all             all             172.16.0.0/12           md5
       } else {
         await this.syncService.upsertPgRow(this.pgPool, 'patients', {
           id: data.id,
-          record_date: data.recordDate || data.record_date || null,
+          record_date: toNullableDate(data.recordDate || data.record_date),
           name: data.name || '',
-          age: data.age !== '' && data.age !== undefined ? Number(data.age) : null,
+          age: toNullableInt(data.age),
           sex: data.sex || null,
           civil_status: data.civilStatus || data.civil_status || null,
           contact: data.contact || null,
           patient_status: data.patientStatus || data.patient_status || null,
           referred_by: data.referredBy || data.referred_by || null,
           address: data.address || null,
-          weight: data.weight !== '' && data.weight !== undefined ? Number(data.weight) : null,
+          weight: toNullableNum(data.weight),
           bp: data.bp || null,
-          bmi: data.bmi || null,
+          bmi: data.bmi !== undefined && data.bmi !== null ? String(data.bmi) : null,
           occupation: data.occupation || null,
           chief_complaint: data.chiefComplaint || data.chief_complaint || null,
           hpi: data.hpi || null,
@@ -1646,11 +1720,14 @@ host    all             all             172.16.0.0/12           md5
           updated_at: now
         });
       }
+      this.log('Portal Sync', `Saved patient ${data.name || data.id} to PostgreSQL`);
       this.broadcastDbChange({ table: 'patients', action: action || 'save', recordId: data.id, timestamp: now });
     } else if (type === 'chart' && data.id) {
       if (action === 'delete') {
         await this.pgPool.query(`UPDATE public.clinical_documents SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1`, [data.id]);
       } else {
+        const patientId = data.patientId || data.patient_id;
+        await ensureParentPatient(patientId, data.patientName || 'Patient');
         let validVisitId = data.visitId || data.visit_id || null;
         if (validVisitId) {
           const vCheck = await this.pgPool.query(`SELECT 1 FROM public.visits WHERE id = $1 LIMIT 1`, [validVisitId]);
@@ -1658,28 +1735,31 @@ host    all             all             172.16.0.0/12           md5
         }
         await this.syncService.upsertPgRow(this.pgPool, 'clinical_documents', {
           id: data.id,
-          patient_id: data.patientId || data.patient_id,
+          patient_id: patientId,
           visit_id: validVisitId,
           follow_up_id: data.followUpId || data.follow_up_id || null,
           document_type: data.documentType || data.document_type || data.type || 'Chart',
           title: data.title || '',
-          document_date: data.documentDate || data.document_date || data.visitDate || null,
+          document_date: toNullableDate(data.documentDate || data.document_date || data.visitDate),
           data: data.data || {},
           reviewed_by: data.reviewedBy || data.reviewed_by || null,
           reviewed_at: data.reviewedAt || data.reviewed_at || null,
           updated_at: now
         });
       }
+      this.log('Portal Sync', `Saved clinical document ${data.id} to PostgreSQL`);
       this.broadcastDbChange({ table: 'clinical_documents', action: action || 'save', recordId: data.id, timestamp: now });
     } else if (type === 'appointment' && data.id) {
       if (action === 'delete') {
         await this.pgPool.query(`UPDATE public.appointments SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1`, [data.id]);
       } else {
+        const patientId = data.patientId || data.patient_id;
+        await ensureParentPatient(patientId, data.patientName || 'Patient');
         await this.syncService.upsertPgRow(this.pgPool, 'appointments', {
           id: data.id,
-          patient_id: data.patientId || data.patient_id,
+          patient_id: patientId,
           patient_name: data.patientName || data.patient_name || null,
-          appointment_date: data.appointmentDate || data.appointment_date || new Date().toISOString().slice(0, 10),
+          appointment_date: toNullableDate(data.appointmentDate || data.appointment_date) || new Date().toISOString().slice(0, 10),
           appointment_time: data.appointmentTime || data.appointment_time || null,
           status: data.status || 'Scheduled',
           reason: data.reason || null,
@@ -1687,6 +1767,7 @@ host    all             all             172.16.0.0/12           md5
           updated_at: now
         });
       }
+      this.log('Portal Sync', `Saved appointment ${data.id} to PostgreSQL`);
       this.broadcastDbChange({ table: 'appointments', action: action || 'save', recordId: data.id, timestamp: now });
     } else if (type === 'user' && data.username) {
       await this.savePortalUser({
@@ -1831,6 +1912,10 @@ host    all             all             172.16.0.0/12           md5
     this.syncService.stopScheduler();
     await this.mdns.stop();
     this.wsBroadcaster.closeAll();
+    for (const res of [...this.sseClients]) {
+      try { res.end(); } catch {}
+    }
+    this.sseClients.clear();
     if (!this.portalServer) return false;
     return new Promise(resolve => {
       this.portalServer.close(() => {
