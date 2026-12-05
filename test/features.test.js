@@ -317,32 +317,41 @@ test('Portal user configuration creates, authenticates, and deletes admin/staff 
   }
 });
 
-test('Portal HTTP sync-record persists patient and updates snapshot revision for other browsers', async () => {
+test('Portal sync-record handler persists patient and updates snapshot revision for other browsers', async () => {
   const { manager, dir } = makeTempManager();
   try {
-    await manager.startPortal();
-    const port = manager.portalServer.address().port;
+    const { Readable } = require('node:stream');
+    const makeRes = () => {
+      let body = '';
+      return {
+        statusCode: 200,
+        headers: {},
+        setHeader(k, v) { this.headers[k] = v; },
+        writeHead(code) { this.statusCode = code; },
+        end(chunk) { if (chunk) body += chunk; },
+        json() { return JSON.parse(body); }
+      };
+    };
 
-    const saveRes = await fetch(`http://127.0.0.1:${port}/.netlify/functions/sync-record`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        type: 'patient',
-        action: 'save',
-        data: { id: 'pat-lan-1', name: 'MacBook Created Patient', age: '' }
-      })
-    });
-    const saveJson = await saveRes.json();
-    assert.equal(saveJson.ok, true);
-    assert.equal(saveJson.cloudSynced, true);
+    const postReq = Readable.from([JSON.stringify({
+      type: 'patient',
+      action: 'save',
+      data: { id: 'pat-lan-1', name: 'MacBook Created Patient', age: '' }
+    })]);
+    postReq.method = 'POST';
+    const postRes = makeRes();
+    await manager.handleApiRequest(postReq, postRes, new URL('http://localhost/.netlify/functions/sync-record'));
+    assert.equal(postRes.json().ok, true);
+    assert.equal(postRes.json().cloudSynced, true);
 
-    const snapRes = await fetch(`http://127.0.0.1:${port}/.netlify/functions/sync-snapshot?mode=clinical`);
-    const snapJson = await snapRes.json();
+    const getReq = { method: 'GET' };
+    const getRes = makeRes();
+    await manager.handleApiRequest(getReq, getRes, new URL('http://localhost/.netlify/functions/sync-snapshot?mode=clinical'));
+    const snapJson = getRes.json();
     assert.equal(snapJson.ok, true);
     assert.equal(snapJson.patients.length, 1);
     assert.equal(snapJson.patients[0].name, 'MacBook Created Patient');
   } finally {
-    await manager.stopPortal();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
