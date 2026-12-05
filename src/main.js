@@ -309,6 +309,9 @@ ipcMain.handle('sync:pending', () => manager.getPendingAppointments());
 ipcMain.handle('sync:restoreOrMerge', async (_event, opts) => {
   return manager.restoreOrMergeCloud(opts);
 });
+ipcMain.handle('sync:pullFromCloud', async (_event, opts) => {
+  return manager.pullFromSupabase(opts);
+});
 ipcMain.handle('sync:conflicts', () => manager.listSyncConflicts());
 ipcMain.handle('sync:resolveConflict', async (_event, conflictId, resolution) => {
   return manager.resolveSyncConflict(conflictId, resolution);

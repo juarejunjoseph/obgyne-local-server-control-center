@@ -46,6 +46,7 @@ contextBridge.exposeInMainWorld('controlCenter', {
   syncNow: () => ipcRenderer.invoke('sync:now'),
   getPendingAppointments: () => ipcRenderer.invoke('sync:pending'),
   restoreOrMergeCloud: (opts) => ipcRenderer.invoke('sync:restoreOrMerge', opts),
+  pullFromSupabase: (opts) => ipcRenderer.invoke('sync:pullFromCloud', opts),
   listSyncConflicts: () => ipcRenderer.invoke('sync:conflicts'),
   resolveSyncConflict: (conflictId, resolution) => ipcRenderer.invoke('sync:resolveConflict', conflictId, resolution)
 });

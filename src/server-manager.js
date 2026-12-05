@@ -451,16 +451,20 @@ host    all             all             172.16.0.0/12           md5
       idleTimeoutMillis: 30000,
     });
 
-    // Run schema
-    const schemaPath = path.join(__dirname, '..', '..', 'obgyne-supabase', 'database', 'schema.sql');
+    // Run schema from active portal directory (or dev repo) if available
+    const portalDir = this.portalUpdater.resolveActivePortalDir();
+    const schemaPath = path.join(portalDir, 'database', 'schema.sql');
     if (fs.existsSync(schemaPath)) {
       const schema = fs.readFileSync(schemaPath, 'utf8');
       await this.pgPool.query(schema);
       this.log('PostgreSQL', 'Schema applied successfully');
     }
 
+    // Ensure core clinic tables exist even before portal repo is downloaded
+    await this.ensureCoreClinicSchema();
+
     // Run seed support migration
-    const supportPath = path.join(__dirname, '..', '..', 'obgyne-supabase', 'database', 'migrations', '002_backup_seed_support.sql');
+    const supportPath = path.join(portalDir, 'database', 'migrations', '002_backup_seed_support.sql');
     if (fs.existsSync(supportPath)) {
       const support = fs.readFileSync(supportPath, 'utf8');
       await this.pgPool.query(support);
@@ -468,14 +472,140 @@ host    all             all             172.16.0.0/12           md5
     }
 
     await this.ensurePerformanceIndexesAndSyncSchema();
+  }
 
-    // Insert test users
-    await this.seedTestUsers();
+  async ensureCoreClinicSchema() {
+    if (!this.pgPool) return;
+    const coreSql = `
+      CREATE TABLE IF NOT EXISTS public.clinic_users (
+        id text primary key,
+        auth_user_id uuid unique,
+        username text unique not null,
+        full_name text not null default '',
+        role text not null default 'staff',
+        status text not null default 'Active',
+        permissions jsonb not null default '[]'::jsonb,
+        legacy_password_hash text,
+        last_login timestamptz,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now()
+      );
+      CREATE TABLE IF NOT EXISTS public.patients (
+        id text primary key,
+        record_date date,
+        last_visit_date date,
+        name text not null,
+        age integer,
+        sex text,
+        civil_status text,
+        contact text,
+        patient_status text,
+        referred_by text,
+        address text,
+        weight numeric,
+        bp text,
+        bmi text,
+        occupation text,
+        chief_complaint text,
+        hpi text,
+        pmh jsonb not null default '[]'::jsonb,
+        obgyn jsonb not null default '{}'::jsonb,
+        ob_score jsonb not null default '{}'::jsonb,
+        family_history jsonb not null default '{}'::jsonb,
+        personal_social jsonb not null default '{}'::jsonb,
+        obgyn_history text,
+        family_social text,
+        physical_exam text,
+        diagnosis text,
+        plan text,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now(),
+        deleted_at timestamptz,
+        row_version bigint not null default 1
+      );
+      CREATE TABLE IF NOT EXISTS public.visits (
+        id text primary key,
+        patient_id text not null references public.patients(id) on delete cascade,
+        visit_type text not null,
+        visit_date date not null,
+        patient_snapshot jsonb not null default '{}'::jsonb,
+        follow_up_id text,
+        status text not null default 'Active',
+        created_by text,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now(),
+        deleted_at timestamptz,
+        row_version bigint not null default 1
+      );
+      CREATE TABLE IF NOT EXISTS public.clinical_documents (
+        id text primary key,
+        patient_id text not null references public.patients(id) on delete cascade,
+        visit_id text references public.visits(id) on delete set null,
+        follow_up_id text,
+        document_type text not null,
+        title text not null default '',
+        document_date date,
+        data jsonb not null default '{}'::jsonb,
+        reviewed_by text,
+        reviewed_at timestamptz,
+        created_by text,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now(),
+        deleted_at timestamptz,
+        row_version bigint not null default 1
+      );
+      CREATE TABLE IF NOT EXISTS public.appointments (
+        id text primary key,
+        patient_id text not null references public.patients(id) on delete cascade,
+        patient_name text,
+        queue_number integer,
+        appointment_date date not null,
+        appointment_time time,
+        status text not null default 'Scheduled',
+        reason text,
+        notes text,
+        created_by text,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now(),
+        deleted_at timestamptz,
+        row_version bigint not null default 1
+      );
+      CREATE TABLE IF NOT EXISTS public.medications (
+        id text primary key,
+        generic_name text not null,
+        brand_name text,
+        strength text,
+        dosage_form text,
+        route text,
+        category text,
+        status text not null default 'Active',
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now()
+      );
+      CREATE TABLE IF NOT EXISTS public.migration_imports (
+        id uuid primary key default gen_random_uuid(),
+        source_name text not null,
+        source_version text,
+        exported_at timestamptz,
+        imported_at timestamptz not null default now(),
+        counts jsonb not null default '{}'::jsonb,
+        notes text
+      );
+    `;
+    try {
+      await this.pgPool.query(coreSql);
+    } catch (e) {
+      this.log('PostgreSQL', `Core schema note: ${e.message}`);
+    }
   }
 
   async ensurePerformanceIndexesAndSyncSchema() {
     if (!this.pgPool) return;
     const statements = [
+      // Ensure columns needed by indexes & today APIs exist on older schemas
+      `ALTER TABLE IF EXISTS public.patients ADD COLUMN IF NOT EXISTS last_visit_date DATE`,
+      `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS queue_number INTEGER`,
+      `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS patient_name TEXT`,
       // Composite indexes for "Today's Patients & Appointments"
       `CREATE INDEX IF NOT EXISTS idx_appointments_date_status ON public.appointments (appointment_date, status)`,
       `CREATE INDEX IF NOT EXISTS idx_visits_date_patient ON public.visits (visit_date, patient_id)`,
@@ -485,6 +615,8 @@ host    all             all             172.16.0.0/12           md5
       `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ`,
       `ALTER TABLE IF EXISTS public.visits ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ`,
       `ALTER TABLE IF EXISTS public.clinical_documents ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ`,
+      `ALTER TABLE IF EXISTS public.clinic_users ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ`,
+      `ALTER TABLE IF EXISTS public.medications ADD COLUMN IF NOT EXISTS last_synced_at TIMESTAMPTZ`,
       `CREATE TABLE IF NOT EXISTS public.sync_conflicts (
         id TEXT PRIMARY KEY,
         table_name TEXT NOT NULL,
@@ -538,7 +670,7 @@ host    all             all             172.16.0.0/12           md5
         this.pgPool.query("SELECT count(*)::int as count FROM public.patients WHERE deleted_at IS NULL"),
         this.pgPool.query("SELECT count(*)::int as count FROM public.visits WHERE deleted_at IS NULL"),
         this.pgPool.query("SELECT count(*)::int as count FROM public.clinical_documents WHERE deleted_at IS NULL"),
-        this.pgPool.query("SELECT max(created_at) as last_backup FROM public.migration_imports"),
+        this.pgPool.query("SELECT max(imported_at) as last_backup FROM public.migration_imports").catch(() => ({ rows: [{ last_backup: null }] })),
       ]);
 
       return {
@@ -1191,6 +1323,10 @@ host    all             all             172.16.0.0/12           md5
 
   async restoreOrMergeCloud(options = {}) {
     return this.syncService.restoreOrMerge(options);
+  }
+
+  async pullFromSupabase(options = {}) {
+    return this.syncService.pullFromSupabase(options);
   }
 
   async listSyncConflicts() {

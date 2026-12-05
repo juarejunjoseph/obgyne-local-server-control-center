@@ -252,3 +252,39 @@ test('PortalUpdater resolves active portal directory and seeds from JSON backup'
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('pullFromSupabase initializes an empty local database from Supabase REST tables', async () => {
+  const { manager, dir } = makeTempManager();
+  const originalFetch = global.fetch;
+  try {
+    await manager.configureSync('https://demo.supabase.co', 'test-key', false, '18:00');
+    global.fetch = async (url) => {
+      if (String(url).includes('/rest/v1/patients')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [{ id: 'supa-p1', name: 'Supabase Patient', age: 31, updated_at: '2026-12-05T08:00:00.000Z' }]
+        };
+      }
+      if (String(url).includes('/rest/v1/clinic_users')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [{ id: 'doc-1', username: 'dr_santos', full_name: 'Dr. Santos', role: 'doctor' }]
+        };
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    };
+
+    const res = await manager.pullFromSupabase({ mode: 'auto' });
+    assert.equal(res.ok, true);
+    assert.equal(res.mode, 'full');
+    assert.equal(res.inserted, 2);
+    assert.equal(manager.mockData.patients.length, 1);
+    assert.equal(manager.mockData.patients[0].name, 'Supabase Patient');
+    assert.equal(manager.mockData.clinic_users[0].username, 'dr_santos');
+  } finally {
+    global.fetch = originalFetch;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

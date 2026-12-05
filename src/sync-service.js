@@ -3,6 +3,8 @@ const path = require('path');
 const crypto = require('crypto');
 
 const SYNC_TABLES = ['patients', 'appointments', 'visits', 'clinical_documents'];
+// Foreign-key safe order for full restore / cloud pull
+const CLOUD_RESTORE_TABLES = ['clinic_users', 'patients', 'visits', 'appointments', 'clinical_documents', 'medications'];
 
 class SyncService {
   constructor({ dataDirectory, getPgPool, getMockState, createBackupFn, onDbChange, onLog } = {}) {
@@ -247,6 +249,62 @@ class SyncService {
     return { ok: true, synced, perTable, lastSync: now };
   }
 
+  async fetchTableFromSupabase(cfg, table) {
+    const pageSize = 1000;
+    let offset = 0;
+    const allRows = [];
+
+    while (true) {
+      const url = `${cfg.endpoint}/rest/v1/${table}?select=*`;
+      const headers = {
+        'Accept': 'application/json',
+        'Range-Unit': 'items',
+        'Range': `${offset}-${offset + pageSize - 1}`
+      };
+      if (cfg.token) {
+        headers.apikey = cfg.token;
+        headers.Authorization = `Bearer ${cfg.token}`;
+      }
+
+      const res = await fetch(url, { method: 'GET', headers });
+      if (res.status === 404) {
+        // Optional table not present in remote schema
+        return [];
+      }
+      if (!res.ok) {
+        const txt = await res.text().catch(() => res.statusText);
+        throw new Error(`Supabase download failed for ${table} (${res.status}): ${txt}`);
+      }
+
+      const batch = await res.json();
+      if (!Array.isArray(batch) || batch.length === 0) break;
+      allRows.push(...batch);
+      if (batch.length < pageSize) break;
+      offset += pageSize;
+    }
+
+    return allRows;
+  }
+
+  async pullFromSupabase({ mode = 'auto', confirmOverwrite = false } = {}) {
+    const cfg = this.readConfig();
+    if (!cfg.configured || !cfg.endpoint) {
+      throw new Error('Please configure your Supabase Project URL and API Key first.');
+    }
+
+    const cloudSnapshot = {};
+    for (const table of CLOUD_RESTORE_TABLES) {
+      cloudSnapshot[table] = await this.fetchTableFromSupabase(cfg, table);
+    }
+
+    const res = await this.restoreOrMerge({ mode, cloudSnapshot, confirmOverwrite });
+    if (res.ok) {
+      cfg.lastSync = new Date().toISOString();
+      this.writeConfig(cfg);
+    }
+    return res;
+  }
+
   async countLocalRecords() {
     if (this.isMock()) {
       const data = this.getMockData();
@@ -298,16 +356,20 @@ class SyncService {
     if (effectiveMode === 'full') {
       if (this.isMock()) {
         const data = this.getMockData();
-        for (const table of SYNC_TABLES) {
-          const rows = Array.isArray(cloudSnapshot[table]) ? cloudSnapshot[table] : [];
+        for (const table of CLOUD_RESTORE_TABLES) {
+          if (!Array.isArray(cloudSnapshot[table])) continue;
+          const rows = cloudSnapshot[table];
           data[table] = rows.map(r => ({ ...r, last_synced_at: now }));
           inserted += rows.length;
         }
       } else {
         const pool = this.getPgPool();
         if (!pool) throw new Error('Database not connected');
-        for (const table of SYNC_TABLES) {
+        for (const table of [...CLOUD_RESTORE_TABLES].reverse()) {
+          if (!Array.isArray(cloudSnapshot[table])) continue;
           await pool.query(`TRUNCATE TABLE public."${table}" CASCADE`).catch(() => {});
+        }
+        for (const table of CLOUD_RESTORE_TABLES) {
           const rows = Array.isArray(cloudSnapshot[table]) ? cloudSnapshot[table] : [];
           for (const row of rows) {
             await this.upsertPgRow(pool, table, { ...row, last_synced_at: now });
@@ -315,13 +377,13 @@ class SyncService {
           }
         }
       }
-      this.onLog('Restore', `Full restore completed (${inserted} record(s), backup: ${backupPath || 'none'})`);
+      this.onLog('Restore', `Full restore from Supabase completed (${inserted} record(s), backup: ${backupPath || 'none'})`);
       this.onDbChange({ table: 'all', action: 'restore', timestamp: now });
       return { ok: true, mode: 'full', inserted, updated, conflicts, backupPath };
     }
 
     // Merge mode: pull new/updated cloud records without wiping local data; flag conflicting edits
-    for (const table of SYNC_TABLES) {
+    for (const table of CLOUD_RESTORE_TABLES) {
       const cloudRows = Array.isArray(cloudSnapshot[table]) ? cloudSnapshot[table] : [];
       for (const cloudRow of cloudRows) {
         const localRow = await this.findLocalRow(table, cloudRow.id);
@@ -380,12 +442,25 @@ class SyncService {
   }
 
   async upsertPgRow(pool, table, row) {
-    const keys = Object.keys(row).filter(k => /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k));
+    // Filter keys to columns that actually exist in the local table so remote schema extensions don't break inserts
+    const colRes = await pool.query(
+      `SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = $1`,
+      [table]
+    );
+    const colMap = new Map(colRes.rows.map(r => [r.column_name, r.data_type]));
+    const keys = Object.keys(row).filter(k => colMap.has(k) && /^[a-zA-Z_][a-zA-Z0-9_]*$/.test(k));
     if (!keys.length) return;
     const cols = keys.map(k => `"${k}"`).join(', ');
     const vals = keys.map((_, i) => `$${i + 1}`).join(', ');
     const updates = keys.filter(k => k !== 'id').map(k => `"${k}" = EXCLUDED."${k}"`).join(', ');
-    const params = keys.map(k => (row[k] !== null && typeof row[k] === 'object' ? JSON.stringify(row[k]) : row[k]));
+    const params = keys.map(k => {
+      const dt = colMap.get(k);
+      const val = row[k];
+      if ((dt === 'jsonb' || dt === 'json') && val !== null && val !== undefined) {
+        return typeof val === 'string' ? val : JSON.stringify(val);
+      }
+      return val;
+    });
     const conflictClause = updates ? `ON CONFLICT ("id") DO UPDATE SET ${updates}` : `ON CONFLICT ("id") DO NOTHING`;
     await pool.query(`INSERT INTO public."${table}" (${cols}) VALUES (${vals}) ${conflictClause}`, params);
   }

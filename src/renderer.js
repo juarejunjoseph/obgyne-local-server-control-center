@@ -332,6 +332,36 @@ $('saveSyncConfigButton').addEventListener('click', async () => {
   }
 });
 
+$('pullFromSupabaseButton').addEventListener('click', async () => {
+  const btn = $('pullFromSupabaseButton');
+  btn.disabled = true;
+  btn.textContent = 'Downloading…';
+  try {
+    let res = await window.controlCenter.pullFromSupabase({ mode: 'auto', confirmOverwrite: false });
+    if (res.requiresDecision) {
+      const overwrite = confirm(
+        `Local database already has ${res.localCount} record(s).\n\n` +
+        `Click OK to export a local backup first and replace local data with Supabase cloud data.\n` +
+        `Click Cancel to keep local records (use "Use local records & merge cloud" instead).`
+      );
+      if (!overwrite) return;
+      res = await window.controlCenter.pullFromSupabase({ mode: 'full', confirmOverwrite: true });
+    }
+    alert(
+      res.mode === 'full'
+        ? `Downloaded ${res.inserted} record(s) from Supabase into local PostgreSQL.`
+        : `Merged Supabase changes: ${res.inserted} inserted, ${res.updated} updated, ${res.conflicts} conflict(s) flagged.`
+    );
+    updateSyncStatus();
+    refresh();
+  } catch (e) {
+    alert('Download from Supabase failed: ' + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Download from Supabase (Initial Setup)';
+  }
+});
+
 $('syncNowButton').addEventListener('click', async () => {
   try {
     const result = await window.controlCenter.syncNow();
@@ -344,7 +374,7 @@ $('syncNowButton').addEventListener('click', async () => {
 
 $('mergeCloudButton').addEventListener('click', async () => {
   try {
-    const res = await window.controlCenter.restoreOrMergeCloud({ mode: 'merge', cloudSnapshot: {} });
+    const res = await window.controlCenter.pullFromSupabase({ mode: 'merge' });
     alert(`Merge complete: ${res.inserted} inserted, ${res.updated} updated, ${res.conflicts} conflict(s) flagged.`);
     updateSyncStatus();
     refresh();
