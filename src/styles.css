@@ -34,5 +34,12 @@ input:checked + .slider:before { transform: translateX(22px); }
 .form-field { margin-bottom: 12px; }
 .form-field label { display: block; font-size: 12px; font-weight: 700; margin-bottom: 5px; color: #243840; }
 .form-field input { width: 100%; padding: 8px 10px; border: 1px solid #b5c6cb; font-size: 13px; }
+.sync-grid { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid #edf1f2; }
+.sync-config-box { padding: 14px 16px; border-right: 1px solid #edf1f2; background: #fafcfd; }
+.sync-subhead { font-size: 12px; font-weight: 800; text-transform: uppercase; letter-spacing: .8px; color: var(--teal); margin-bottom: 10px; }
+.sync-schedule-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 6px; }
+.inline-check { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.time-input { padding: 6px 8px; border: 1px solid #b5c6cb; font-size: 13px; }
+@media(max-width:1150px){.sync-grid{grid-template-columns:1fr}.sync-config-box{border-right:0;border-bottom:1px solid #edf1f2}}
 
 @media(max-width:1150px){.grid.two{grid-template-columns:1fr}.layout{grid-template-columns:190px 1fr}.sidebar{font-size:13px}.metrics{grid-template-columns:repeat(2,1fr)}}

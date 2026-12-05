@@ -277,7 +277,9 @@ $('confirmFactoryModalBtn').addEventListener('click', async () => {
   }
 });
 
-// Sync status
+// Sync status & inline configuration panel
+let syncConfigInitialized = false;
+
 async function updateSyncStatus() {
   const status = await window.controlCenter.getSyncStatus();
   if ($('statusSync')) {
@@ -303,34 +305,30 @@ async function updateSyncStatus() {
   if ($('syncSchedule')) {
     $('syncSchedule').textContent = status.scheduleEnabled ? `Daily at ${status.scheduleTime}` : 'Manual only';
   }
+  if (!syncConfigInitialized) {
+    if ($('syncEndpointInput')) $('syncEndpointInput').value = status.endpoint || '';
+    if ($('syncScheduleEnabled')) $('syncScheduleEnabled').checked = Boolean(status.scheduleEnabled);
+    if ($('syncScheduleInput')) $('syncScheduleInput').value = status.scheduleTime || '18:00';
+    syncConfigInitialized = true;
+  }
 }
 
-$('configureSyncButton').addEventListener('click', async () => {
-  const status = await window.controlCenter.getSyncStatus();
-  $('syncEndpointInput').value = status.endpoint || '';
-  $('syncTokenInput').value = '';
-  $('syncScheduleInput').value = status.scheduleTime || '18:00';
-  $('syncConfigModal').classList.remove('hidden');
-  $('syncEndpointInput').focus();
-});
-
-$('closeSyncModalBtn').addEventListener('click', () => $('syncConfigModal').classList.add('hidden'));
-$('cancelSyncModalBtn').addEventListener('click', () => $('syncConfigModal').classList.add('hidden'));
-$('saveSyncModalBtn').addEventListener('click', async () => {
+$('saveSyncConfigButton').addEventListener('click', async () => {
   const endpoint = $('syncEndpointInput').value.trim();
   if (!endpoint) {
-    alert('Please enter your Supabase Project URL.');
+    $('syncConfigMessage').textContent = 'Enter a Supabase Project URL.';
     return;
   }
   const token = $('syncTokenInput').value.trim();
-  const scheduleTime = $('syncScheduleInput').value.trim();
-  const scheduleEnabled = Boolean(scheduleTime && /^\d{2}:\d{2}$/.test(scheduleTime));
+  const scheduleEnabled = $('syncScheduleEnabled').checked;
+  const scheduleTime = $('syncScheduleInput').value.trim() || '18:00';
   try {
-    await window.controlCenter.configureSync(endpoint, token, scheduleEnabled, scheduleTime || '18:00');
-    $('syncConfigModal').classList.add('hidden');
+    await window.controlCenter.configureSync(endpoint, token, scheduleEnabled, scheduleTime);
+    $('syncConfigMessage').textContent = 'Saved configuration.';
+    $('syncTokenInput').value = '';
     await updateSyncStatus();
   } catch (e) {
-    alert('Configure failed: ' + e.message);
+    $('syncConfigMessage').textContent = 'Save failed: ' + e.message;
   }
 });
 

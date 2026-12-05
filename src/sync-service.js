@@ -62,7 +62,7 @@ class SyncService {
       configured: Boolean(endpoint),
       enabled: Boolean(endpoint),
       endpoint: String(endpoint || '').replace(/\/+$/, ''),
-      token: String(token || ''),
+      token: token ? String(token) : (prev.token || ''),
       scheduleEnabled: Boolean(scheduleEnabled),
       scheduleTime: scheduleTime || '18:00',
       updatedAt: new Date().toISOString()

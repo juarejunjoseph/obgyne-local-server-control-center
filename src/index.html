@@ -114,20 +114,47 @@
       <div id="section-sync" class="grid one" style="margin-bottom:16px">
         <section class="panel">
           <div class="panel-title">Incremental Supabase Sync &amp; Conflict Resolution</div>
-          <div class="status-list">
-            <div><span>Sync mode</span><span id="statusSync" class="tag neutral">Offline-only</span></div>
-            <div><span>Last sync</span><span id="lastSync">Never</span></div>
-            <div><span>Pending uploads</span><span id="pendingSync">0</span></div>
-            <div><span>Sync conflicts</span><span id="conflictCount" class="tag good">0</span></div>
-            <div><span>Closing schedule</span><span id="syncSchedule">Manual only</span></div>
+          <div class="sync-grid">
+            <div class="sync-config-box">
+              <div class="sync-subhead">Supabase Sync Configuration</div>
+              <div class="form-field">
+                <label for="syncEndpointInput">Supabase Project URL</label>
+                <input id="syncEndpointInput" type="text" placeholder="https://your-project.supabase.co">
+              </div>
+              <div class="form-field">
+                <label for="syncTokenInput">Supabase API Key / Service Token</label>
+                <input id="syncTokenInput" type="password" placeholder="Enter anon or service_role key (leave blank to keep existing)">
+              </div>
+              <div class="sync-schedule-row">
+                <label class="inline-check">
+                  <input id="syncScheduleEnabled" type="checkbox">
+                  <span>Enable daily closing auto-sync</span>
+                </label>
+                <input id="syncScheduleInput" type="time" value="18:00" class="time-input">
+              </div>
+              <div class="button-row" style="padding:10px 0 0">
+                <button id="saveSyncConfigButton" class="primary">Save configuration</button>
+                <span id="syncConfigMessage" class="small-note" style="padding:0;align-self:center"></span>
+              </div>
+            </div>
+
+            <div>
+              <div class="sync-subhead" style="padding:11px 15px 4px">Sync Status &amp; Actions</div>
+              <div class="status-list">
+                <div><span>Sync mode</span><span id="statusSync" class="tag neutral">Offline-only</span></div>
+                <div><span>Last sync</span><span id="lastSync">Never</span></div>
+                <div><span>Pending uploads</span><span id="pendingSync">0</span></div>
+                <div><span>Sync conflicts</span><span id="conflictCount" class="tag good">0</span></div>
+                <div><span>Closing schedule</span><span id="syncSchedule">Manual only</span></div>
+              </div>
+              <div class="button-row" style="flex-wrap:wrap">
+                <button id="syncNowButton" class="primary">Sync now</button>
+                <button id="mergeCloudButton">Use local records &amp; merge cloud</button>
+                <button id="resolveConflictsButton">Inspect conflicts</button>
+              </div>
+            </div>
           </div>
-          <div class="button-row" style="flex-wrap:wrap">
-            <button id="configureSyncButton">Configure sync &amp; schedule</button>
-            <button id="syncNowButton" class="primary">Sync now</button>
-            <button id="mergeCloudButton">Use local records &amp; merge cloud</button>
-            <button id="resolveConflictsButton">Inspect conflicts</button>
-          </div>
-          <div class="small-note">Boots immediately from local PostgreSQL. Syncs only modified records (updated_at &gt; last_synced_at).</div>
+          <div class="small-note" style="padding-top:8px">Boots immediately from local PostgreSQL. Syncs only modified records (updated_at &gt; last_synced_at).</div>
         </section>
       </div>
 
@@ -203,34 +230,6 @@
   </div>
 
   <footer><span class="footer-dot"></span><span id="footerText">Checking local server…</span></footer>
-
-  <!-- Configure Sync Modal -->
-  <div id="syncConfigModal" class="modal hidden">
-    <div class="modal-card">
-      <div class="modal-header">
-        <h3>Configure Supabase Sync &amp; Schedule</h3>
-        <button id="closeSyncModalBtn" class="btn-icon">✕</button>
-      </div>
-      <div class="modal-body">
-        <div class="form-field">
-          <label for="syncEndpointInput">Supabase Project URL</label>
-          <input id="syncEndpointInput" type="text" placeholder="https://your-project.supabase.co">
-        </div>
-        <div class="form-field">
-          <label for="syncTokenInput">Supabase API Key / Service Token</label>
-          <input id="syncTokenInput" type="password" placeholder="eyJ...">
-        </div>
-        <div class="form-field">
-          <label for="syncScheduleInput">Daily Closing Auto-Sync Time (24h HH:MM, optional)</label>
-          <input id="syncScheduleInput" type="text" placeholder="18:00" value="18:00">
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button id="cancelSyncModalBtn">Cancel</button>
-        <button id="saveSyncModalBtn" class="primary">Save Configuration</button>
-      </div>
-    </div>
-  </div>
 
   <!-- Factory Reset Modal -->
   <div id="factoryResetModal" class="modal hidden">
