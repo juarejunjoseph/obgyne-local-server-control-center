@@ -256,11 +256,19 @@ $('resetTestDataButton').addEventListener('click', async () => {
   }
 });
 
-$('factoryResetButton').addEventListener('click', async () => {
-  const typed = prompt('Option B: FACTORY RESET THIS SERVER\n\nThis exports a local backup first, then wipes ALL local records, staff accounts, Supabase credentials, and server settings (Supabase cloud data is never deleted).\n\nType RESET to confirm:');
-  if (typed === null) return;
+$('factoryResetButton').addEventListener('click', () => {
+  $('factoryResetInput').value = '';
+  $('factoryResetModal').classList.remove('hidden');
+  $('factoryResetInput').focus();
+});
+
+$('closeFactoryModalBtn').addEventListener('click', () => $('factoryResetModal').classList.add('hidden'));
+$('cancelFactoryModalBtn').addEventListener('click', () => $('factoryResetModal').classList.add('hidden'));
+$('confirmFactoryModalBtn').addEventListener('click', async () => {
+  const typed = $('factoryResetInput').value;
   try {
     const res = await window.controlCenter.factoryResetServer(typed);
+    $('factoryResetModal').classList.add('hidden');
     alert(`Factory reset complete.\nRecovery backup saved to:\n${res.backupFile}`);
     refresh();
     updateSyncStatus();
@@ -297,15 +305,33 @@ async function updateSyncStatus() {
   }
 }
 
-$('configureSyncButton').addEventListener('click', () => {
-  const endpoint = prompt('Enter Supabase project URL (e.g. https://xyz.supabase.co):');
-  if (!endpoint) return;
-  const token = prompt('Enter Supabase API key / service token:') || '';
-  const scheduleTime = prompt('Optional daily auto-sync closing time (HH:MM, 24h) or leave blank for manual only:', '18:00');
-  const scheduleEnabled = Boolean(scheduleTime && /^\d{2}:\d{2}$/.test(scheduleTime.trim()));
-  window.controlCenter.configureSync(endpoint, token, scheduleEnabled, scheduleTime ? scheduleTime.trim() : '18:00')
-    .then(updateSyncStatus)
-    .catch(e => alert('Configure failed: ' + e.message));
+$('configureSyncButton').addEventListener('click', async () => {
+  const status = await window.controlCenter.getSyncStatus();
+  $('syncEndpointInput').value = status.endpoint || '';
+  $('syncTokenInput').value = '';
+  $('syncScheduleInput').value = status.scheduleTime || '18:00';
+  $('syncConfigModal').classList.remove('hidden');
+  $('syncEndpointInput').focus();
+});
+
+$('closeSyncModalBtn').addEventListener('click', () => $('syncConfigModal').classList.add('hidden'));
+$('cancelSyncModalBtn').addEventListener('click', () => $('syncConfigModal').classList.add('hidden'));
+$('saveSyncModalBtn').addEventListener('click', async () => {
+  const endpoint = $('syncEndpointInput').value.trim();
+  if (!endpoint) {
+    alert('Please enter your Supabase Project URL.');
+    return;
+  }
+  const token = $('syncTokenInput').value.trim();
+  const scheduleTime = $('syncScheduleInput').value.trim();
+  const scheduleEnabled = Boolean(scheduleTime && /^\d{2}:\d{2}$/.test(scheduleTime));
+  try {
+    await window.controlCenter.configureSync(endpoint, token, scheduleEnabled, scheduleTime || '18:00');
+    $('syncConfigModal').classList.add('hidden');
+    await updateSyncStatus();
+  } catch (e) {
+    alert('Configure failed: ' + e.message);
+  }
 });
 
 $('syncNowButton').addEventListener('click', async () => {

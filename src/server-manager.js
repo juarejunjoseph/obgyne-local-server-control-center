@@ -240,10 +240,13 @@ class ServerManager {
     // Check common Windows PostgreSQL installation paths
     const possiblePaths = [
       path.join(this.pgBinDir, binary + '.exe'),
+      `C:\\Program Files\\PostgreSQL\\17\\bin\\${binary}.exe`,
       `C:\\Program Files\\PostgreSQL\\16\\bin\\${binary}.exe`,
       `C:\\Program Files\\PostgreSQL\\15\\bin\\${binary}.exe`,
       `C:\\Program Files\\PostgreSQL\\14\\bin\\${binary}.exe`,
       `C:\\Program Files\\PostgreSQL\\13\\bin\\${binary}.exe`,
+      `C:\\Program Files (x86)\\PostgreSQL\\17\\bin\\${binary}.exe`,
+      `C:\\Program Files (x86)\\PostgreSQL\\16\\bin\\${binary}.exe`,
     ];
 
     for (const p of possiblePaths) {

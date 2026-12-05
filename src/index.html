@@ -203,6 +203,56 @@
   </div>
 
   <footer><span class="footer-dot"></span><span id="footerText">Checking local server…</span></footer>
+
+  <!-- Configure Sync Modal -->
+  <div id="syncConfigModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Configure Supabase Sync &amp; Schedule</h3>
+        <button id="closeSyncModalBtn" class="btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-field">
+          <label for="syncEndpointInput">Supabase Project URL</label>
+          <input id="syncEndpointInput" type="text" placeholder="https://your-project.supabase.co">
+        </div>
+        <div class="form-field">
+          <label for="syncTokenInput">Supabase API Key / Service Token</label>
+          <input id="syncTokenInput" type="password" placeholder="eyJ...">
+        </div>
+        <div class="form-field">
+          <label for="syncScheduleInput">Daily Closing Auto-Sync Time (24h HH:MM, optional)</label>
+          <input id="syncScheduleInput" type="text" placeholder="18:00" value="18:00">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="cancelSyncModalBtn">Cancel</button>
+        <button id="saveSyncModalBtn" class="primary">Save Configuration</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Factory Reset Modal -->
+  <div id="factoryResetModal" class="modal hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Factory Reset This Server</h3>
+        <button id="closeFactoryModalBtn" class="btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <p style="margin-top:0">This exports a local backup first, then wipes <strong>all</strong> local database records, staff accounts, Supabase credentials, and server settings. (Supabase cloud data is never deleted.)</p>
+        <div class="form-field">
+          <label for="factoryResetInput">Type <code>RESET</code> to confirm</label>
+          <input id="factoryResetInput" type="text" placeholder="RESET">
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="cancelFactoryModalBtn">Cancel</button>
+        <button id="confirmFactoryModalBtn" class="danger-btn">Confirm Factory Reset</button>
+      </div>
+    </div>
+  </div>
+
   <script src="renderer.js"></script>
 </body>
 </html>

@@ -21,4 +21,18 @@ input:checked + .slider:before { transform: translateX(22px); }
 .warn-btn { border: 1px solid #c97a00; background: #fff7e6; color: #7a4b00; padding: 8px 12px; font-weight: 700; cursor: pointer; }
 .danger-btn { border: 1px solid var(--red); background: var(--red); color: #fff; padding: 8px 12px; font-weight: 700; cursor: pointer; }
 
+.hidden { display: none !important; }
+.modal { position: fixed; inset: 0; background: rgba(16, 33, 63, 0.45); display: flex; align-items: center; justify-content: center; z-index: 100; }
+.modal-card { background: #fff; width: 460px; max-width: 92vw; border: 1px solid var(--border); box-shadow: 0 14px 36px rgba(0,0,0,0.22); }
+.modal-header { padding: 14px 18px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
+.modal-header h3 { margin: 0; font-size: 16px; color: var(--navy); }
+.modal-body { padding: 16px 18px; }
+.modal-footer { padding: 12px 18px; border-top: 1px solid var(--border); display: flex; justify-content: flex-end; gap: 8px; }
+.modal-footer button { border: 1px solid #9bb1b6; background: #fff; padding: 8px 14px; font-weight: 700; cursor: pointer; }
+.modal-footer button.primary { background: var(--teal); color: #fff; border-color: var(--teal); }
+.btn-icon { border: 0; background: transparent; font-size: 16px; cursor: pointer; color: var(--muted); }
+.form-field { margin-bottom: 12px; }
+.form-field label { display: block; font-size: 12px; font-weight: 700; margin-bottom: 5px; color: #243840; }
+.form-field input { width: 100%; padding: 8px 10px; border: 1px solid #b5c6cb; font-size: 13px; }
+
 @media(max-width:1150px){.grid.two{grid-template-columns:1fr}.layout{grid-template-columns:190px 1fr}.sidebar{font-size:13px}.metrics{grid-template-columns:repeat(2,1fr)}}
