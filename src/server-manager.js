@@ -1903,6 +1903,7 @@ host    all             all             172.16.0.0/12           md5
       res.writeHead(404);
       res.end(JSON.stringify({ ok: false, error: 'API endpoint not found' }));
     } catch (e) {
+      this.log('API Error', `${req.method} ${url.pathname}: ${e.message}`);
       res.writeHead(500);
       res.end(JSON.stringify({ ok: false, error: e.message }));
     }

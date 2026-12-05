@@ -542,10 +542,16 @@ class SyncService {
     const vals = keys.map((_, i) => `$${i + 1}`).join(', ');
     const updates = keys.filter(k => k !== 'id').map(k => `"${k}" = EXCLUDED."${k}"`).join(', ');
     const params = keys.map(k => {
-      const dt = colMap.get(k);
+      const dt = String(colMap.get(k) || '').toLowerCase();
       const val = row[k];
+      if (val === '' && (dt.includes('int') || dt === 'numeric' || dt === 'decimal' || dt === 'real' || dt === 'double precision' || dt.includes('date') || dt.includes('time') || dt === 'uuid' || dt === 'jsonb' || dt === 'json')) {
+        return null;
+      }
       if ((dt === 'jsonb' || dt === 'json') && val !== null && val !== undefined) {
-        return typeof val === 'string' ? val : JSON.stringify(val);
+        if (typeof val === 'string') {
+          try { JSON.parse(val); return val; } catch { return JSON.stringify(val); }
+        }
+        return JSON.stringify(val);
       }
       return val;
     });
