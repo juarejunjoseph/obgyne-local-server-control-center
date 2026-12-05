@@ -319,6 +319,80 @@ class SyncService {
     return res;
   }
 
+  async previewCloudMerge() {
+    const cfg = this.readConfig();
+    if (!cfg.configured || !cfg.endpoint) {
+      throw new Error('Please configure your Supabase Project URL and API Key first.');
+    }
+
+    const tablesSummary = [];
+    const sampleNewPatients = [];
+    let totalToInsert = 0;
+    let totalToUpdate = 0;
+    let totalConflicts = 0;
+
+    for (const table of CLOUD_RESTORE_TABLES) {
+      const cloudRows = await this.fetchTableFromSupabase(cfg, table);
+      let localCount = 0;
+      let toInsert = 0;
+      let toUpdate = 0;
+      let conflicts = 0;
+
+      if (this.isMock()) {
+        localCount = (this.getMockData()[table] || []).length;
+      } else if (this.getPgPool()) {
+        try {
+          const cRes = await this.getPgPool().query(`SELECT count(*)::int AS count FROM public."${table}"`);
+          localCount = cRes.rows[0]?.count || 0;
+        } catch {}
+      }
+
+      for (const cloudRow of cloudRows) {
+        const localRow = await this.findLocalRow(table, cloudRow.id);
+        if (!localRow) {
+          toInsert += 1;
+          if (table === 'patients' && sampleNewPatients.length < 5 && cloudRow.name) {
+            sampleNewPatients.push(cloudRow.name);
+          }
+          continue;
+        }
+        const localModified = !localRow.last_synced_at || (localRow.updated_at && Date.parse(localRow.updated_at) > Date.parse(localRow.last_synced_at));
+        const cloudUpdatedAt = cloudRow.updated_at ? Date.parse(cloudRow.updated_at) : 0;
+        const lastSyncedAt = localRow.last_synced_at ? Date.parse(localRow.last_synced_at) : 0;
+        const cloudNewer = cloudUpdatedAt > lastSyncedAt;
+
+        if (localModified && cloudNewer && JSON.stringify(localRow) !== JSON.stringify(cloudRow)) {
+          conflicts += 1;
+        } else if (!localModified && cloudNewer) {
+          toUpdate += 1;
+        }
+      }
+
+      totalToInsert += toInsert;
+      totalToUpdate += toUpdate;
+      totalConflicts += conflicts;
+      tablesSummary.push({
+        table,
+        localCount,
+        incomingCount: cloudRows.length,
+        newCount: toInsert,
+        updateCount: toUpdate,
+        conflictCount: conflicts,
+        existingCount: Math.max(0, cloudRows.length - toInsert)
+      });
+    }
+
+    return {
+      ok: true,
+      sourceLabel: cfg.endpoint,
+      tables: tablesSummary,
+      totalToInsert,
+      totalToUpdate,
+      totalConflicts,
+      sampleNewPatients
+    };
+  }
+
   async countLocalRecords() {
     if (this.isMock()) {
       const data = this.getMockData();

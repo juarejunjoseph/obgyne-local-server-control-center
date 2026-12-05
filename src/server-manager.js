@@ -861,6 +861,142 @@ host    all             all             172.16.0.0/12           md5
     return backupFile;
   }
 
+  parseSqlPreview(sqlText) {
+    const tables = {};
+    const ensure = name => {
+      if (!tables[name]) tables[name] = { count: 0, ids: new Set(), sampleNames: new Map() };
+      return tables[name];
+    };
+
+    const lines = String(sqlText || '').split(/\r?\n/);
+    let currentCopy = null;
+
+    for (const line of lines) {
+      if (currentCopy) {
+        if (line === '\\.') {
+          currentCopy = null;
+          continue;
+        }
+        const entry = ensure(currentCopy.table);
+        entry.count += 1;
+        const parts = line.split('\t');
+        const idVal = currentCopy.idIdx >= 0 ? parts[currentCopy.idIdx] : null;
+        if (idVal && idVal !== '\\N') {
+          entry.ids.add(idVal);
+          if (currentCopy.nameIdx >= 0 && parts[currentCopy.nameIdx] && parts[currentCopy.nameIdx] !== '\\N') {
+            if (entry.sampleNames.size < 250) entry.sampleNames.set(idVal, parts[currentCopy.nameIdx]);
+          }
+        }
+        continue;
+      }
+
+      const copyMatch = line.match(/^COPY\s+(?:public\.)?"?([a-zA-Z0-9_]+)"?\s*\(([^)]+)\)\s+FROM\s+stdin;/i);
+      if (copyMatch) {
+        const table = copyMatch[1];
+        const cols = copyMatch[2].split(',').map(c => c.trim().replace(/^"|"$/g, ''));
+        currentCopy = {
+          table,
+          idIdx: cols.indexOf('id'),
+          nameIdx: cols.indexOf('name')
+        };
+        ensure(table);
+        continue;
+      }
+
+      const insertMatch = line.match(/^INSERT\s+INTO\s+(?:public\.)?"?([a-zA-Z0-9_]+)"?\s*/i);
+      if (insertMatch) {
+        ensure(insertMatch[1]).count += 1;
+      }
+    }
+
+    return tables;
+  }
+
+  async previewDumpOrSqlDiff(backupFile) {
+    if (!fs.existsSync(backupFile)) throw new Error('Backup file not found');
+
+    let sqlText = '';
+    if (this.isPgCustomDump(backupFile)) {
+      const pgRestorePath = this.findPostgresBinary('pg_restore');
+      if (pgRestorePath) {
+        sqlText = await new Promise((resolve, reject) => {
+          const proc = spawn(pgRestorePath, ['-f', '-', '--no-owner', '--no-privileges', backupFile], { stdio: ['ignore', 'pipe', 'pipe'] });
+          let out = '';
+          let err = '';
+          proc.stdout.on('data', d => { out += d.toString(); });
+          proc.stderr.on('data', d => { err += d.toString(); });
+          proc.on('close', code => {
+            if (code === 0 || out.length > 0) resolve(out);
+            else reject(new Error(err || 'Unable to inspect .dump file'));
+          });
+        });
+      }
+    } else {
+      sqlText = fs.readFileSync(backupFile, 'utf8');
+    }
+
+    const parsed = this.parseSqlPreview(sqlText);
+    const targetTables = ['patients', 'visits', 'clinical_documents', 'appointments', 'clinic_users'];
+    const tablesSummary = [];
+    const sampleNewPatients = [];
+    let totalToInsert = 0;
+
+    for (const table of targetTables) {
+      const info = parsed[table] || { count: 0, ids: new Set(), sampleNames: new Map() };
+      let localIds = new Set();
+      let localCount = 0;
+
+      if (this.mockMode) {
+        const rows = this.mockData[table] || [];
+        localCount = rows.length;
+        localIds = new Set(rows.map(r => String(r.id)));
+      } else if (this.pgPool) {
+        try {
+          const res = await this.pgPool.query(`SELECT id::text AS id FROM public."${table}"`);
+          localCount = res.rows.length;
+          localIds = new Set(res.rows.map(r => String(r.id)));
+        } catch {}
+      }
+
+      let newCount = 0;
+      let existingCount = 0;
+      if (info.ids.size > 0) {
+        for (const id of info.ids) {
+          if (localIds.has(String(id))) {
+            existingCount += 1;
+          } else {
+            newCount += 1;
+            if (table === 'patients' && sampleNewPatients.length < 5) {
+              sampleNewPatients.push(info.sampleNames.get(id) || id);
+            }
+          }
+        }
+      } else {
+        newCount = Math.max(0, info.count - localCount);
+        existingCount = Math.min(info.count, localCount);
+      }
+
+      totalToInsert += newCount;
+      tablesSummary.push({
+        table,
+        localCount,
+        incomingCount: info.count,
+        newCount,
+        existingCount
+      });
+    }
+
+    return {
+      ok: true,
+      filePath: backupFile,
+      fileName: path.basename(backupFile),
+      isCustomDump: this.isPgCustomDump(backupFile),
+      tables: tablesSummary,
+      totalToInsert,
+      sampleNewPatients
+    };
+  }
+
   isPgCustomDump(backupFile) {
     const ext = path.extname(backupFile).toLowerCase();
     if (ext === '.dump' || ext === '.backup') return true;

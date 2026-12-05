@@ -29,6 +29,7 @@ contextBridge.exposeInMainWorld('controlCenter', {
   createBackup: () => ipcRenderer.invoke('backup:create'),
   exportSql: () => ipcRenderer.invoke('backup:exportSql'),
   importSql: () => ipcRenderer.invoke('backup:importSql'),
+  pickAndPreviewImport: () => ipcRenderer.invoke('backup:pickAndPreview'),
   showBackupFolder: () => ipcRenderer.invoke('backup:showFolder'),
   restoreBackup: (file) => ipcRenderer.invoke('backup:restore', file),
   listBackups: () => ipcRenderer.invoke('backup:list'),
@@ -52,6 +53,7 @@ contextBridge.exposeInMainWorld('controlCenter', {
   getPendingAppointments: () => ipcRenderer.invoke('sync:pending'),
   restoreOrMergeCloud: (opts) => ipcRenderer.invoke('sync:restoreOrMerge', opts),
   pullFromSupabase: (opts) => ipcRenderer.invoke('sync:pullFromCloud', opts),
+  previewCloudMerge: () => ipcRenderer.invoke('sync:previewMerge'),
   listSyncConflicts: () => ipcRenderer.invoke('sync:conflicts'),
   resolveSyncConflict: (conflictId, resolution) => ipcRenderer.invoke('sync:resolveConflict', conflictId, resolution)
 });

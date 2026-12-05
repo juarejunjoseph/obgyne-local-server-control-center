@@ -316,3 +316,48 @@ test('Portal user configuration creates, authenticates, and deletes admin/staff 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Pre-import and pre-merge diff previews calculate new vs existing rows accurately', async () => {
+  const { manager, dir } = makeTempManager();
+  const originalFetch = global.fetch;
+  try {
+    manager.mockData.patients.push({ id: 'p-1', name: 'Existing Patient', updated_at: '2026-12-05T08:00:00.000Z', last_synced_at: '2026-12-05T08:00:00.000Z' });
+
+    const sqlFile = path.join(dir, 'sample.sql');
+    fs.writeFileSync(sqlFile, [
+      'COPY public.patients (id, name) FROM stdin;',
+      'p-1\tExisting Patient',
+      'p-2\tNew Dump Patient',
+      '\\.'
+    ].join('\n'));
+
+    const importPreview = await manager.previewDumpOrSqlDiff(sqlFile);
+    const patRow = importPreview.tables.find(t => t.table === 'patients');
+    assert.equal(patRow.localCount, 1);
+    assert.equal(patRow.incomingCount, 2);
+    assert.equal(patRow.newCount, 1);
+    assert.equal(patRow.existingCount, 1);
+    assert.deepEqual(importPreview.sampleNewPatients, ['New Dump Patient']);
+
+    await manager.configureSync('https://demo.supabase.co', 'key', false, '18:00');
+    global.fetch = async (url) => {
+      if (String(url).includes('/rest/v1/patients')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            { id: 'p-1', name: 'Existing Patient', updated_at: '2026-12-05T08:00:00.000Z' },
+            { id: 'p-3', name: 'Cloud Patient', updated_at: '2026-12-05T09:00:00.000Z' }
+          ]
+        };
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    };
+    const mergePreview = await manager.syncService.previewCloudMerge();
+    assert.equal(mergePreview.totalToInsert, 1);
+    assert.deepEqual(mergePreview.sampleNewPatients, ['Cloud Patient']);
+  } finally {
+    global.fetch = originalFetch;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -279,6 +279,36 @@
 
   <footer><span class="footer-dot"></span><span id="footerText">Checking local server…</span></footer>
 
+  <!-- Diff Preview Modal (before confirming Import or Cloud Merge) -->
+  <div id="diffPreviewModal" class="modal hidden">
+    <div class="modal-card" style="width:600px">
+      <div class="modal-header">
+        <h3 id="diffPreviewTitle">Database Difference Preview</h3>
+        <button id="closeDiffModalBtn" class="btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="diffPreviewSubtitle" class="small-note" style="padding:0 0 10px"></p>
+        <table>
+          <thead>
+            <tr>
+              <th>Table</th>
+              <th>Current Local</th>
+              <th>Incoming</th>
+              <th>New to Add</th>
+              <th>Already in Local</th>
+            </tr>
+          </thead>
+          <tbody id="diffPreviewRows"></tbody>
+        </table>
+        <div id="diffSampleWrap" style="margin-top:12px;font-size:12px"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="cancelDiffModalBtn">Cancel</button>
+        <button id="confirmDiffModalBtn" class="primary">Confirm &amp; Apply</button>
+      </div>
+    </div>
+  </div>
+
   <!-- Factory Reset Modal -->
   <div id="factoryResetModal" class="modal hidden">
     <div class="modal-card">

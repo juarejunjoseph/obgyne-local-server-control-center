@@ -291,6 +291,20 @@ ipcMain.handle('backup:importSql', async () => {
   await manager.restoreBackup(filePaths[0]);
   return { ok: true, file: filePaths[0] };
 });
+ipcMain.handle('backup:pickAndPreview', async () => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+    title: 'Select SQL or PostgreSQL Dump to Preview',
+    properties: ['openFile'],
+    filters: [
+      { name: 'Database Backups (*.dump, *.sql)', extensions: ['dump', 'sql', 'backup'] },
+      { name: 'PostgreSQL Dump (*.dump)', extensions: ['dump', 'backup'] },
+      { name: 'SQL Files (*.sql)', extensions: ['sql'] }
+    ]
+  });
+  if (canceled || !filePaths.length) return { canceled: true };
+  const preview = await manager.previewDumpOrSqlDiff(filePaths[0]);
+  return { canceled: false, preview };
+});
 ipcMain.handle('backup:list', async () => {
   const folder = path.join(app.getPath('userData'), 'backups');
   if (!fs.existsSync(folder)) return [];
@@ -318,6 +332,7 @@ ipcMain.handle('sync:restoreOrMerge', async (_event, opts) => {
 ipcMain.handle('sync:pullFromCloud', async (_event, opts) => {
   return manager.pullFromSupabase(opts);
 });
+ipcMain.handle('sync:previewMerge', () => manager.syncService.previewCloudMerge());
 ipcMain.handle('sync:conflicts', () => manager.listSyncConflicts());
 ipcMain.handle('sync:resolveConflict', async (_event, conflictId, resolution) => {
   return manager.resolveSyncConflict(conflictId, resolution);

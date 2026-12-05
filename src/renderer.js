@@ -177,15 +177,59 @@ $('exportSqlButton').addEventListener('click', async () => {
   }
 });
 
+let pendingDiffConfirm = null;
+
+function showDiffPreviewModal({ title, subtitle, confirmLabel, preview, onConfirm }) {
+  $('diffPreviewTitle').textContent = title;
+  $('diffPreviewSubtitle').textContent = subtitle;
+  $('confirmDiffModalBtn').textContent = confirmLabel;
+  $('diffPreviewRows').innerHTML = (preview.tables || []).map(row => `
+    <tr>
+      <td><strong>${row.table}</strong></td>
+      <td>${row.localCount}</td>
+      <td>${row.incomingCount}</td>
+      <td><strong style="color:#1b9b55">+${row.newCount}</strong></td>
+      <td>${row.existingCount}</td>
+    </tr>
+  `).join('');
+
+  const samples = preview.sampleNewPatients || [];
+  const conflictsNote = preview.totalConflicts ? `<div style="color:#c43c3c;margin-top:6px"><strong>Conflicts detected:</strong> ${preview.totalConflicts} (will be flagged for review without overwriting local edits)</div>` : '';
+  $('diffSampleWrap').innerHTML = (samples.length
+    ? `<strong>Sample new patients to add:</strong> ${samples.join(', ')}`
+    : '<strong>No new patient IDs detected</strong> (all incoming patient IDs already exist locally, or incoming file has 0 new patients).') + conflictsNote;
+
+  pendingDiffConfirm = onConfirm;
+  $('diffPreviewModal').classList.remove('hidden');
+}
+
+$('closeDiffModalBtn').addEventListener('click', () => { $('diffPreviewModal').classList.add('hidden'); pendingDiffConfirm = null; });
+$('cancelDiffModalBtn').addEventListener('click', () => { $('diffPreviewModal').classList.add('hidden'); pendingDiffConfirm = null; });
+$('confirmDiffModalBtn').addEventListener('click', async () => {
+  const fn = pendingDiffConfirm;
+  $('diffPreviewModal').classList.add('hidden');
+  pendingDiffConfirm = null;
+  if (fn) await fn();
+});
+
 $('importSqlButton').addEventListener('click', async () => {
   try {
-    const res = await window.controlCenter.importSql();
-    if (res && !res.canceled) {
-      $('backupMessage').textContent = 'SQL imported from: ' + res.file;
-      refresh();
-    }
+    const picked = await window.controlCenter.pickAndPreviewImport();
+    if (!picked || picked.canceled) return;
+    const p = picked.preview;
+    showDiffPreviewModal({
+      title: `Preview Import: ${p.fileName}`,
+      subtitle: `Comparing ${p.fileName} against your current local PostgreSQL database before restoring.`,
+      confirmLabel: `Confirm Import (+${p.totalToInsert} new)`,
+      preview: p,
+      onConfirm: async () => {
+        await window.controlCenter.restoreBackup(p.filePath);
+        $('backupMessage').textContent = `Imported ${p.fileName} (+${p.totalToInsert} new record(s)).`;
+        refresh();
+      }
+    });
   } catch (e) {
-    $('backupMessage').textContent = 'Import SQL failed: ' + e.message;
+    $('backupMessage').textContent = 'Import SQL/Dump failed: ' + e.message;
   }
 });
 
@@ -395,12 +439,21 @@ $('syncNowButton').addEventListener('click', async () => {
 
 $('mergeCloudButton').addEventListener('click', async () => {
   try {
-    const res = await window.controlCenter.pullFromSupabase({ mode: 'merge' });
-    alert(`Merge complete: ${res.inserted} inserted, ${res.updated} updated, ${res.conflicts} conflict(s) flagged.`);
-    updateSyncStatus();
-    refresh();
+    const preview = await window.controlCenter.previewCloudMerge();
+    showDiffPreviewModal({
+      title: 'Preview Cloud Merge (Supabase → Local)',
+      subtitle: `New/updated records from Supabase will be merged without wiping local edits.`,
+      confirmLabel: `Confirm Merge (+${preview.totalToInsert} new, ${preview.totalToUpdate} updates)`,
+      preview,
+      onConfirm: async () => {
+        const res = await window.controlCenter.pullFromSupabase({ mode: 'merge' });
+        alert(`Merge complete: ${res.inserted} inserted, ${res.updated} updated, ${res.conflicts} conflict(s) flagged.`);
+        updateSyncStatus();
+        refresh();
+      }
+    });
   } catch (e) {
-    alert('Merge failed: ' + e.message);
+    alert('Merge preview failed: ' + e.message);
   }
 });
 
