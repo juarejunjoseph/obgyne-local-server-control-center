@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>OB-Gyne Server Control Center — TEST</title>
+  <title>OB-Gyne Server Control Center</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -14,32 +14,104 @@
     </div>
     <div class="header-actions">
       <button id="openStudioTopButton" class="studio-launch-btn">Open Database Studio</button>
-      <span class="test-badge">TEST MODE</span>
       <span id="overallStatus" class="status-pill offline">Checking</span>
-      <span class="machine-name">Server laptop</span>
+      <span class="machine-name">Clinic Server</span>
     </div>
   </header>
 
   <div class="layout">
     <aside class="sidebar">
-      <button class="nav active">Dashboard</button>
-      <button class="nav">Services</button>
-      <button class="nav">Network</button>
-      <button class="nav">Database</button>
-      <button class="nav">Backups</button>
-      <button class="nav">Import / Export</button>
-      <button class="nav">Online Sync</button>
-      <button class="nav">Activity Log</button>
-      <div class="sidebar-note">Fictional test data only.<br>No production connection.</div>
+      <button class="nav active" data-target="section-portal">Dashboard</button>
+      <button class="nav" data-target="section-system">Services &amp; DB</button>
+      <button class="nav" data-target="section-portal">Network &amp; mDNS</button>
+      <button class="nav" data-target="section-backup">Backups</button>
+      <button class="nav" data-target="section-sync">Supabase Sync</button>
+      <button class="nav" data-target="section-updates">Portal Updates</button>
+      <button class="nav" data-target="section-reset">Reset Controls</button>
+      <button class="nav" data-target="section-activity">Activity Log</button>
+      <div class="sidebar-note">Local PostgreSQL authoritative.<br>Zero-config mDNS clinic LAN.</div>
     </aside>
 
     <main>
-      <section class="notice">
-        <strong>Prototype environment</strong>
-        <span>Supabase egress blocked. Local PostgreSQL is authoritative. Online sync optional (manual trigger).</span>
-      </section>
+      <!-- Row 1: Portal Service (Left) + Network & Zero-Config Discovery (Right) -->
+      <div id="section-portal" class="grid two">
+        <section class="panel">
+          <div class="panel-title">Portal Service</div>
+          <div class="service-row"><span>OB-Gyne Portal</span><strong id="portalService">Stopped</strong></div>
+          <div class="button-row">
+            <button id="startButton" class="primary">Start portal</button>
+            <button id="stopButton">Stop portal</button>
+            <button id="restartButton">Restart</button>
+            <button id="openPortalButton">Open portal</button>
+          </div>
+        </section>
 
-      <div class="grid one" style="margin-bottom:16px">
+        <section class="panel">
+          <div class="panel-title">Network &amp; Zero-Config Discovery (mDNS)</div>
+          <dl class="facts">
+            <dt>Clinic .local URL</dt><dd id="mdnsUrl">http://obgyne-clinic.local:8780/clinic</dd>
+            <dt>mDNS status</dt><dd id="mdnsState">Checking…</dd>
+            <dt>Local IP</dt><dd id="localIp">Checking…</dd>
+            <dt>Portal LAN URL</dt><dd id="portalAddress">Checking…</dd>
+            <dt>Connected devices</dt><dd id="clientCount">0</dd>
+          </dl>
+        </section>
+      </div>
+
+      <!-- Row 2: System Status + PostgreSQL Database -->
+      <div id="section-system" class="grid two">
+        <section class="panel">
+          <div class="panel-title">System status</div>
+          <div class="status-list">
+            <div><span>OB-Gyne web application</span><span id="appState" class="tag">Checking</span></div>
+            <div><span>PostgreSQL database</span><span id="dbState" class="tag">Checking</span></div>
+            <div><span>Local clinic network</span><span id="networkState" class="tag">Checking</span></div>
+            <div><span>Supabase sync status</span><span id="supabaseSystemState" class="tag neutral">Local-first</span></div>
+          </div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-title">PostgreSQL Database</div>
+          <div class="service-row"><span>PostgreSQL</span><strong id="databaseService">Not detected</strong></div>
+          <div class="metrics">
+            <div><span>Patients</span><strong id="dbPatients">—</strong><small>local</small></div>
+            <div><span>Visits</span><strong id="dbVisits">—</strong><small>local</small></div>
+            <div><span>Clinical documents</span><strong id="dbDocuments">—</strong><small>local</small></div>
+            <div><span>Last backup</span><strong id="dbLastBackup">—</strong><small>local</small></div>
+          </div>
+          <div class="button-row">
+            <button id="dbStartButton" class="primary">Start database</button>
+            <button id="dbStopButton">Stop database</button>
+            <button id="openStudioButton">Open Database Studio</button>
+          </div>
+        </section>
+      </div>
+
+      <!-- Row 3: Backup and Restore + Connected Devices -->
+      <div id="section-backup" class="grid two">
+        <section class="panel">
+          <div class="panel-title">Backup and restore</div>
+          <div class="button-grid">
+            <button id="backupButton" class="primary">Create backup (pg_dump)</button>
+            <button id="backupFolderButton">Open backup folder</button>
+            <button id="exportSqlButton">Export SQL</button>
+            <button id="importSqlButton">Import SQL</button>
+            <button id="seedButton">Seed from backup JSON</button>
+            <button id="checkSyncQuickButton">Check online sync</button>
+          </div>
+          <p id="backupMessage" class="small-note">Ready for local backup and restore.</p>
+          <div class="panel-title" style="margin-top:16px">Available backups</div>
+          <div id="backupList" class="client-list"><div class="empty">No backups yet.</div></div>
+        </section>
+
+        <section class="panel">
+          <div class="panel-title">Connected devices</div>
+          <div id="clientList" class="client-list"><div class="empty">Open http://obgyne-clinic.local:8780/clinic from another device to test discovery.</div></div>
+        </section>
+      </div>
+
+      <!-- Row 4: Incremental Supabase Sync & Conflict Resolution (below Backup and Restore) -->
+      <div id="section-sync" class="grid one" style="margin-bottom:16px">
         <section class="panel">
           <div class="panel-title">Incremental Supabase Sync &amp; Conflict Resolution</div>
           <div class="status-list">
@@ -59,82 +131,8 @@
         </section>
       </div>
 
-      <div class="grid two">
-        <section class="panel">
-          <div class="panel-title">System status</div>
-          <div class="status-list">
-            <div><span>JavaScript web application</span><span id="appState" class="tag">Checking</span></div>
-            <div><span>PostgreSQL database</span><span id="dbState" class="tag">Checking</span></div>
-            <div><span>Local clinic network</span><span id="networkState" class="tag">Checking</span></div>
-            <div><span>Supabase online connection</span><span class="tag neutral">Not configured</span></div>
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-title">Network &amp; Zero-Config Discovery (mDNS)</div>
-          <dl class="facts">
-            <dt>Clinic .local URL</dt><dd id="mdnsUrl">http://obgyne-clinic.local:8780/clinic</dd>
-            <dt>mDNS status</dt><dd id="mdnsState">Checking…</dd>
-            <dt>Local IP</dt><dd id="localIp">Checking…</dd>
-            <dt>Portal LAN URL</dt><dd id="portalAddress">Checking…</dd>
-            <dt>Connected devices</dt><dd id="clientCount">0</dd>
-          </dl>
-        </section>
-      </div>
-
-      <div class="grid two">
-        <section class="panel">
-          <div class="panel-title">Portal Service</div>
-          <div class="service-row"><span>OB-Gyne Portal</span><strong id="portalService">Stopped</strong></div>
-          <div class="button-row">
-            <button id="startButton" class="primary">Start portal</button>
-            <button id="stopButton">Stop portal</button>
-            <button id="restartButton">Restart</button>
-            <button id="openPortalButton">Open portal</button>
-          </div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-title">PostgreSQL Database</div>
-          <div class="service-row"><span>PostgreSQL</span><strong id="databaseService">Not detected</strong></div>
-          <div class="metrics">
-            <div><span>Patients</span><strong id="dbPatients">—</strong><small>test database</small></div>
-            <div><span>Visits</span><strong id="dbVisits">—</strong><small>test database</small></div>
-            <div><span>Clinical documents</span><strong id="dbDocuments">—</strong><small>test database</small></div>
-            <div><span>Last backup</span><strong id="dbLastBackup">—</strong><small>local</small></div>
-          </div>
-          <div class="button-row">
-            <button id="dbStartButton" class="primary">Start database</button>
-            <button id="dbStopButton">Stop database</button>
-            <button id="openStudioButton">Open Database Studio</button>
-          </div>
-        </section>
-      </div>
-
-      <div class="grid two">
-        <section class="panel">
-          <div class="panel-title">Backup and restore</div>
-          <div class="button-grid">
-            <button id="backupButton">Create backup (pg_dump)</button>
-            <button id="testBackupButton">Create test marker</button>
-            <button id="backupFolderButton">Open backup folder</button>
-            <button id="seedButton">Seed from backup JSON</button>
-            <button data-disabled="Export SQL">Export SQL</button>
-            <button data-disabled="Import SQL">Import SQL</button>
-            <button data-disabled="Online sync">Check online sync</button>
-          </div>
-          <p id="backupMessage" class="small-note">No backup created in this session.</p>
-          <div class="panel-title" style="margin-top:16px">Available backups</div>
-          <div id="backupList" class="client-list"><div class="empty">No backups yet.</div></div>
-        </section>
-
-        <section class="panel">
-          <div class="panel-title">Connected computers</div>
-          <div id="clientList" class="client-list"><div class="empty">Open the portal from another device to test detection.</div></div>
-        </section>
-      </div>
-
-      <div class="grid two">
+      <!-- Row 5: Startup & Firewall + Portal Updates (obgyne-supabase) -->
+      <div id="section-updates" class="grid two">
         <section class="panel">
           <div class="panel-title">Startup and firewall</div>
           <div class="status-list">
@@ -145,7 +143,7 @@
                 <span class="slider"></span>
               </label>
             </div>
-            <div><span>Firewall rule for clinic subnet</span><span id="firewallStatus" class="tag neutral">Not configured</span></div>
+            <div><span>Firewall rule for clinic LAN</span><span id="firewallStatus" class="tag neutral">Not configured</span></div>
             <div><span>Bind PostgreSQL to localhost</span><span id="pgBindStatus" class="tag good">Configured</span></div>
             <div><span>Portal bound to 0.0.0.0</span><span id="portalBindStatus" class="tag good">Configured</span></div>
           </div>
@@ -154,6 +152,23 @@
           </div>
         </section>
 
+        <section class="panel">
+          <div class="panel-title">Portal Updates (obgyne-supabase)</div>
+          <div class="status-list">
+            <div><span>Source repository</span><strong>juarejunjoseph/obgyne-supabase</strong></div>
+            <div><span>Installed portal build</span><strong id="currentPortalVersion">Checking…</strong></div>
+            <div><span>Latest on GitHub</span><strong id="latestVersion">Click Check</strong></div>
+            <div><span>Latest commit</span><span id="latestCommitMsg" class="small-note" style="padding:0">—</span></div>
+          </div>
+          <div class="button-row">
+            <button id="checkUpdateButton">Check for updates</button>
+            <button id="applyUpdateButton" class="primary">Apply portal update</button>
+          </div>
+        </section>
+      </div>
+
+      <!-- Row 6: Safe Database Offload & Reset Controls + Recent Activity -->
+      <div id="section-reset" class="grid two">
         <section class="panel">
           <div class="panel-title">Safe Database Offload &amp; Reset Controls</div>
           <div class="reset-options">
@@ -171,40 +186,13 @@
         </section>
 
         <section class="panel">
-          <div class="panel-title">Update simulation</div>
-          <div class="status-list">
-            <div><span>Current version</span><strong>0.1.0-test</strong></div>
-            <div><span>Latest release</span><strong id="latestVersion">Checking…</strong></div>
-            <div><span>Update channel</span><strong>test</strong></div>
-          </div>
-          <div class="button-row">
-            <button id="checkUpdateButton" data-disabled="Check for updates">Check for updates</button>
-            <button id="applyUpdateButton" data-disabled="Apply update">Apply update</button>
-          </div>
-        </section>
-      </div>
-
-      <div class="grid two">
-        <section class="panel">
-          <div class="panel-title">Google Drive Backup</div>
-          <div class="status-list">
-            <div><span>Drive configured</span><span id="driveConfigured" class="tag neutral">No</span></div>
-            <div><span>Recent uploads</span><span id="driveUploadCount">—</span></div>
-          </div>
-          <div class="button-row">
-            <button id="configureDriveButton" data-disabled="Configure Drive">Configure Google Drive</button>
-            <button id="uploadToDriveButton" data-disabled="Upload backup">Upload backup</button>
-          </div>
-          <div class="small-note" style="margin-top:12px">Backups upload to Google Drive for offsite storage.</div>
-        </section>
-
-        <section class="panel">
           <div class="panel-title">Recent Activity</div>
           <div id="recentActivity" class="client-list"><div class="empty">No recent activity.</div></div>
         </section>
       </div>
 
-      <section class="panel activity-panel">
+      <!-- Bottom: Activity Log -->
+      <section id="section-activity" class="panel activity-panel">
         <div class="panel-title">Activity log</div>
         <table>
           <thead><tr><th>Time</th><th>Event</th><th>Details</th></tr></thead>

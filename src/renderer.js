@@ -36,6 +36,9 @@ async function refresh() {
         ? 'Advertising obgyne-clinic.local (UDP 5353)'
         : (status.mdns && status.mdns.lastError ? `Standby (${status.mdns.lastError})` : 'Standby');
     }
+    if ($('currentPortalVersion') && status.portal.version) {
+      $('currentPortalVersion').textContent = status.portal.version.shortSha || 'local';
+    }
     $('clientCount').textContent = status.clients.length;
     $('footerText').textContent = running ? 'Portal running. PostgreSQL ' + (dbConnected ? 'connected.' : 'not connected.') : 'Portal stopped.';
     $('startButton').disabled = running;
@@ -93,52 +96,34 @@ async function refresh() {
     $('activityRows').innerHTML = status.activity.length
       ? status.activity.map(item => '<tr><td>' + timeLabel(item.time) + '</td><td>' + item.event + '</td><td>' + item.details + '</td></tr>').join('')
       : '<tr><td colspan="3">No activity yet.</td></tr>';
+
+    const recent = status.activity.slice(0, 5);
+    $('recentActivity').innerHTML = recent.length
+      ? recent.map(item => `<div class="client"><span><strong>${item.event}</strong> — ${item.details}</span><small style="color:#6c7e84">${timeLabel(item.time)}</small></div>`).join('')
+      : '<div class="empty">No recent activity.</div>';
   } finally {
     refreshing = false;
   }
 }
 
-// Button handlers
+// Sidebar navigation
+document.querySelectorAll('.sidebar .nav').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.sidebar .nav').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    const target = $(btn.dataset.target);
+    if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+});
+
+// Portal & Database buttons
 $('startButton').addEventListener('click', async () => { await window.controlCenter.start(); refresh(); });
 $('stopButton').addEventListener('click', async () => { await window.controlCenter.stop(); refresh(); });
 $('restartButton').addEventListener('click', async () => { await window.controlCenter.restart(); refresh(); });
 $('openPortalButton').addEventListener('click', () => window.controlCenter.openPortal());
 
-// Database buttons
 $('dbStartButton').addEventListener('click', async () => { await window.controlCenter.startDatabase(); refresh(); });
 $('dbStopButton').addEventListener('click', async () => { await window.controlCenter.stopDatabase(); refresh(); });
-
-// Backup buttons
-$('backupButton').addEventListener('click', async () => {
-  const file = await window.controlCenter.createBackup();
-  $('backupMessage').textContent = 'Backup created: ' + file;
-  refresh();
-});
-$('testBackupButton').addEventListener('click', async () => {
-  const file = await window.controlCenter.createTestBackup();
-  $('backupMessage').textContent = 'Test backup marker created: ' + file;
-  refresh();
-});
-$('backupFolderButton').addEventListener('click', () => window.controlCenter.showBackupFolder());
-
-// Seed button
-$('seedButton').addEventListener('click', async () => {
-  const file = prompt('Enter path to backup JSON file for seeding:');
-  if (file) {
-    try {
-      await window.controlCenter.seedDatabase(file);
-      $('backupMessage').textContent = 'Database seeded successfully.';
-      refresh();
-    } catch (e) {
-      $('backupMessage').textContent = 'Seed failed: ' + e.message;
-    }
-  }
-});
-
-// Autostart toggle
-$('autostartToggle').addEventListener('change', async (e) => {
-  await window.controlCenter.setAutostart(e.target.checked);
-});
 
 // Database Studio buttons
 if ($('openStudioTopButton')) {
@@ -147,6 +132,64 @@ if ($('openStudioTopButton')) {
 if ($('openStudioButton')) {
   $('openStudioButton').addEventListener('click', () => window.controlCenter.openDatabaseStudio());
 }
+
+// Backup, Export, Import & Seed buttons
+$('backupButton').addEventListener('click', async () => {
+  try {
+    const file = await window.controlCenter.createBackup();
+    $('backupMessage').textContent = 'Backup created: ' + file;
+    refresh();
+  } catch (e) {
+    $('backupMessage').textContent = 'Backup failed: ' + e.message;
+  }
+});
+
+$('backupFolderButton').addEventListener('click', () => window.controlCenter.showBackupFolder());
+
+$('exportSqlButton').addEventListener('click', async () => {
+  try {
+    const file = await window.controlCenter.exportSql();
+    $('backupMessage').textContent = 'SQL exported to: ' + file;
+    refresh();
+  } catch (e) {
+    $('backupMessage').textContent = 'Export SQL failed: ' + e.message;
+  }
+});
+
+$('importSqlButton').addEventListener('click', async () => {
+  try {
+    const res = await window.controlCenter.importSql();
+    if (res && !res.canceled) {
+      $('backupMessage').textContent = 'SQL imported from: ' + res.file;
+      refresh();
+    }
+  } catch (e) {
+    $('backupMessage').textContent = 'Import SQL failed: ' + e.message;
+  }
+});
+
+$('seedButton').addEventListener('click', async () => {
+  try {
+    const res = await window.controlCenter.seedDatabase();
+    if (res && !res.canceled) {
+      $('backupMessage').textContent = `JSON seeded: ${res.inserted} inserted, ${res.updated} updated.`;
+      refresh();
+    }
+  } catch (e) {
+    $('backupMessage').textContent = 'Seed failed: ' + e.message;
+  }
+});
+
+$('checkSyncQuickButton').addEventListener('click', async () => {
+  await updateSyncStatus();
+  const status = await window.controlCenter.getSyncStatus();
+  alert(`Supabase Sync Status: ${status.status}\nPending uploads: ${status.pending}\nConflicts: ${status.conflicts}\nLast sync: ${status.lastSync ? new Date(status.lastSync).toLocaleString() : 'Never'}`);
+});
+
+// Autostart toggle
+$('autostartToggle').addEventListener('change', async (e) => {
+  await window.controlCenter.setAutostart(e.target.checked);
+});
 
 // Firewall button
 $('firewallButton').addEventListener('click', async () => {
@@ -159,100 +202,72 @@ $('firewallButton').addEventListener('click', async () => {
   }
 });
 
-// Safe Reset Controls
-if ($('resetTestDataButton')) {
-  $('resetTestDataButton').addEventListener('click', async () => {
-    if (!confirm('Option A: Reset Local Test Data?\n\nA timestamped local backup will be exported first. Patients, Visits, Clinical Documents, Appointments, and sync queues will be cleared. Staff accounts, Supabase credentials, and server settings will be preserved.')) {
-      return;
-    }
-    try {
-      const res = await window.controlCenter.resetLocalTestData();
-      alert(`Local test data reset complete.\nRecovery backup saved to:\n${res.backupFile}`);
-      refresh();
-      updateSyncStatus();
-    } catch (e) {
-      alert('Reset failed: ' + e.message);
-    }
-  });
-}
-
-if ($('factoryResetButton')) {
-  $('factoryResetButton').addEventListener('click', async () => {
-    const typed = prompt('Option B: FACTORY RESET THIS SERVER\n\nThis exports a local backup first, then wipes ALL local records, staff accounts, Supabase credentials, and server settings (Supabase cloud data is never deleted).\n\nType RESET to confirm:');
-    if (typed === null) return;
-    try {
-      const res = await window.controlCenter.factoryResetServer(typed);
-      alert(`Factory reset complete.\nRecovery backup saved to:\n${res.backupFile}`);
-      refresh();
-      updateSyncStatus();
-    } catch (e) {
-      alert('Factory reset cancelled or failed: ' + e.message);
-    }
-  });
-}
-
-// Update buttons
+// Portal Update buttons (https://github.com/juarejunjoseph/obgyne-supabase.git)
 $('checkUpdateButton').addEventListener('click', async () => {
-  const updates = await window.controlCenter.checkForUpdates();
-  if (updates.available) {
-    if (confirm(`Update available: v${updates.latest}. Install from ${updates.url}?`)) {
-      window.open(updates.url, '_blank');
+  $('latestVersion').textContent = 'Checking…';
+  try {
+    const updates = await window.controlCenter.checkForUpdates();
+    $('currentPortalVersion').textContent = updates.currentVersion || 'local';
+    $('latestVersion').textContent = updates.latestVersion || 'Unknown';
+    $('latestCommitMsg').textContent = updates.commitMessage || '—';
+    if (updates.available) {
+      if (confirm(`Portal update available (${updates.latestVersion}):\n"${updates.commitMessage}"\n\nDownload and apply update now?`)) {
+        $('applyUpdateButton').click();
+      }
+    } else {
+      alert(`Portal is up to date (${updates.latestVersion}).`);
     }
-  } else {
-    alert('No update available.');
+  } catch (e) {
+    $('latestVersion').textContent = 'Check failed';
+    alert('Update check failed: ' + e.message);
   }
-  $('latestVersion').textContent = updates.latest || updates.current || 'Check failed';
 });
-$('applyUpdateButton').addEventListener('click', () => window.controlCenter.prototypeNotice('Apply update'));
 
-// Google Drive buttons
-$('configureDriveButton').addEventListener('click', () => {
-  const token = prompt('Enter Google Drive OAuth token:');
-  const folderId = prompt('Enter Google Drive folder ID (optional):') || null;
-  if (token) {
-    window.controlCenter.configureGoogleDrive(token, folderId).then(r => {
-      refresh();
-    }).catch(e => alert('Configure failed: ' + e.message));
-  }
-});
-$('uploadToDriveButton').addEventListener('click', async () => {
-  const file = await window.controlCenter.createBackup();
-  const result = await window.controlCenter.uploadToGoogleDrive(file);
-  if (result) {
-    alert('Uploaded to Google Drive:\n' + result.name + '\n' + result.webViewLink);
+$('applyUpdateButton').addEventListener('click', async () => {
+  $('applyUpdateButton').disabled = true;
+  $('applyUpdateButton').textContent = 'Updating…';
+  try {
+    const res = await window.controlCenter.applyUpdate();
+    $('currentPortalVersion').textContent = res.shortSha;
+    $('latestVersion').textContent = res.shortSha;
+    $('latestCommitMsg').textContent = res.commitMessage || 'Updated';
+    alert(`Portal updated to ${res.shortSha} and restarted.`);
     refresh();
-  } else {
-    alert('Upload failed. Check configuration.');
+  } catch (e) {
+    alert('Portal update failed: ' + e.message);
+  } finally {
+    $('applyUpdateButton').disabled = false;
+    $('applyUpdateButton').textContent = 'Apply portal update';
   }
 });
 
-// Recent activity display
-function updateRecentActivity() {
-  const activity = $('activityRows').querySelectorAll('tbody tr')[0] ?
-    Array.from($('activityRows').querySelectorAll('tbody tr')) : [];
-  const recent = activity.slice(0, 5);
-  $('recentActivity').innerHTML = recent.length
-    ? recent.map(r => r.outerHTML).join('')
-    : '<div class="empty">No recent activity.</div>';
-}
-
-document.querySelectorAll('[data-restore]').forEach(button => {
-  button.addEventListener('click', async () => {
-    if (confirm('Restore from ' + button.dataset.restore + '? This will replace current data.')) {
-      await window.controlCenter.restoreBackup(button.dataset.restore);
-      refresh();
-    }
-  });
+// Safe Reset Controls
+$('resetTestDataButton').addEventListener('click', async () => {
+  if (!confirm('Option A: Reset Local Test Data?\n\nA timestamped local backup will be exported first. Patients, Visits, Clinical Documents, Appointments, and sync queues will be cleared. Staff accounts, Supabase credentials, and server settings will be preserved.')) {
+    return;
+  }
+  try {
+    const res = await window.controlCenter.resetLocalTestData();
+    alert(`Local test data reset complete.\nRecovery backup saved to:\n${res.backupFile}`);
+    refresh();
+    updateSyncStatus();
+  } catch (e) {
+    alert('Reset failed: ' + e.message);
+  }
 });
 
-// Google Drive config status
-async function updateDriveStatus() {
-  const config = await window.controlCenter.getGoogleDriveConfig();
-  $('driveConfigured').textContent = config.configured ? 'Yes' : 'No';
-  $('driveConfigured').className = 'tag ' + (config.configured ? 'good' : 'neutral');
-  const backups = await window.controlCenter.listBackups();
-  $('driveUploadCount').textContent = backups.length > 0 ? backups.length : '—';
-}
+$('factoryResetButton').addEventListener('click', async () => {
+  const typed = prompt('Option B: FACTORY RESET THIS SERVER\n\nThis exports a local backup first, then wipes ALL local records, staff accounts, Supabase credentials, and server settings (Supabase cloud data is never deleted).\n\nType RESET to confirm:');
+  if (typed === null) return;
+  try {
+    const res = await window.controlCenter.factoryResetServer(typed);
+    alert(`Factory reset complete.\nRecovery backup saved to:\n${res.backupFile}`);
+    refresh();
+    updateSyncStatus();
+  } catch (e) {
+    alert('Factory reset cancelled or failed: ' + e.message);
+  }
+});
 
 // Sync status
 async function updateSyncStatus() {
@@ -261,6 +276,10 @@ async function updateSyncStatus() {
     const tag = status.configured ? 'good' : 'neutral';
     $('statusSync').textContent = status.status || 'Offline-only';
     $('statusSync').className = 'tag ' + tag;
+  }
+  if ($('supabaseSystemState')) {
+    $('supabaseSystemState').textContent = status.configured ? 'Configured' : 'Local-first';
+    $('supabaseSystemState').className = 'tag ' + (status.configured ? 'good' : 'neutral');
   }
   if ($('lastSync')) {
     $('lastSync').textContent = status.lastSync ? new Date(status.lastSync).toLocaleString() : 'Never';
@@ -278,7 +297,6 @@ async function updateSyncStatus() {
   }
 }
 
-// Sync buttons
 $('configureSyncButton').addEventListener('click', () => {
   const endpoint = prompt('Enter Supabase project URL (e.g. https://xyz.supabase.co):');
   if (!endpoint) return;
@@ -300,39 +318,34 @@ $('syncNowButton').addEventListener('click', async () => {
   }
 });
 
-if ($('mergeCloudButton')) {
-  $('mergeCloudButton').addEventListener('click', async () => {
-    try {
-      const res = await window.controlCenter.restoreOrMergeCloud({ mode: 'merge', cloudSnapshot: {} });
-      alert(`Merge complete: ${res.inserted} inserted, ${res.updated} updated, ${res.conflicts} conflict(s) flagged.`);
-      updateSyncStatus();
-      refresh();
-    } catch (e) {
-      alert('Merge failed: ' + e.message);
-    }
-  });
-}
-
-if ($('resolveConflictsButton')) {
-  $('resolveConflictsButton').addEventListener('click', async () => {
-    const conflicts = await window.controlCenter.listSyncConflicts();
-    if (!conflicts.length) {
-      alert('No unresolved sync conflicts.');
-      return;
-    }
-    const first = conflicts[0];
-    const acceptCloud = confirm(
-      `Conflict in ${first.table_name} (ID: ${first.record_id})\n\n` +
-      `OK = Accept Cloud Record\nCancel = Keep Local Record`
-    );
-    await window.controlCenter.resolveSyncConflict(first.id, acceptCloud ? 'accept_cloud' : 'keep_local');
+$('mergeCloudButton').addEventListener('click', async () => {
+  try {
+    const res = await window.controlCenter.restoreOrMergeCloud({ mode: 'merge', cloudSnapshot: {} });
+    alert(`Merge complete: ${res.inserted} inserted, ${res.updated} updated, ${res.conflicts} conflict(s) flagged.`);
     updateSyncStatus();
     refresh();
-  });
-}
+  } catch (e) {
+    alert('Merge failed: ' + e.message);
+  }
+});
+
+$('resolveConflictsButton').addEventListener('click', async () => {
+  const conflicts = await window.controlCenter.listSyncConflicts();
+  if (!conflicts.length) {
+    alert('No unresolved sync conflicts.');
+    return;
+  }
+  const first = conflicts[0];
+  const acceptCloud = confirm(
+    `Conflict in ${first.table_name} (ID: ${first.record_id})\n\n` +
+    `OK = Accept Cloud Record\nCancel = Keep Local Record`
+  );
+  await window.controlCenter.resolveSyncConflict(first.id, acceptCloud ? 'accept_cloud' : 'keep_local');
+  updateSyncStatus();
+  refresh();
+});
 
 refresh();
-updateDriveStatus();
 updateSyncStatus();
 setInterval(refresh, 2500);
 setInterval(updateSyncStatus, 10000);

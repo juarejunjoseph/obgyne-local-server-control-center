@@ -226,3 +226,22 @@ test('Today patients/appointments return lean payloads and patient chart lazy-lo
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('PortalUpdater resolves active portal directory and seeds from JSON backup', async () => {
+  const { manager, dir } = makeTempManager();
+  try {
+    const info = manager.getPortalVersionInfo();
+    assert.equal(info.source, 'https://github.com/juarejunjoseph/obgyne-supabase.git');
+
+    const seedPath = path.join(dir, 'seed.json');
+    fs.writeFileSync(seedPath, JSON.stringify({
+      patients: [{ id: 'pat-seed-1', name: 'Seeded Patient', age: 27 }]
+    }));
+    const res = await manager.seedFromJsonFile(seedPath);
+    assert.equal(res.ok, true);
+    assert.equal(res.inserted, 1);
+    assert.equal(manager.mockData.patients.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

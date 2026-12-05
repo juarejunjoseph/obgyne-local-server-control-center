@@ -22,27 +22,23 @@ contextBridge.exposeInMainWorld('controlCenter', {
   studioRunSql: (opts) => ipcRenderer.invoke('studio:runSql', opts),
   // Backup/Restore
   createBackup: () => ipcRenderer.invoke('backup:create'),
-  createTestBackup: () => ipcRenderer.invoke('backup:createTest'),
+  exportSql: () => ipcRenderer.invoke('backup:exportSql'),
+  importSql: () => ipcRenderer.invoke('backup:importSql'),
   showBackupFolder: () => ipcRenderer.invoke('backup:showFolder'),
   restoreBackup: (file) => ipcRenderer.invoke('backup:restore', file),
   listBackups: () => ipcRenderer.invoke('backup:list'),
-  // Google Drive sync
-  uploadToGoogleDrive: (localPath, folderId) => ipcRenderer.invoke('backup:uploadToDrive', localPath, folderId),
-  listBackupsOnDrive: (folderId) => ipcRenderer.invoke('backup:listOnDrive', folderId),
-  configureGoogleDrive: (token, folderId) => ipcRenderer.invoke('gdrive:configure', token, folderId),
-  getGoogleDriveConfig: () => ipcRenderer.invoke('gdrive:config'),
   // Seed
   seedDatabase: (backupFile) => ipcRenderer.invoke('database:seed', backupFile),
   // Auto-start
   getAutostart: () => ipcRenderer.invoke('autostart:get'),
   setAutostart: (enabled) => ipcRenderer.invoke('autostart:set', enabled),
-  // Update
+  // Portal Updates (obgyne-supabase)
+  getPortalVersionInfo: () => ipcRenderer.invoke('update:info'),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
+  applyUpdate: () => ipcRenderer.invoke('update:apply'),
   // Firewall
   getFirewallStatus: () => ipcRenderer.invoke('firewall:status'),
   configureFirewall: () => ipcRenderer.invoke('firewall:configure'),
-  // Prototype notice
-  prototypeNotice: action => ipcRenderer.invoke('prototype:notice', action),
   // Incremental Supabase Sync & Conflict Resolution
   getSyncStatus: () => ipcRenderer.invoke('sync:status'),
   configureSync: (endpoint, token, scheduleEnabled, scheduleTime) =>

@@ -9,6 +9,7 @@ const { MdnsResponder } = require('./mdns-service');
 const { WsBroadcaster } = require('./ws-broadcaster');
 const { DbStudioService } = require('./db-studio-service');
 const { SyncService } = require('./sync-service');
+const { PortalUpdater } = require('./portal-updater');
 
 function classifyDeviceLabel(userAgent = '') {
   const ua = String(userAgent || '');
@@ -74,6 +75,11 @@ class ServerManager {
       getMockState: () => ({ mockMode: this.mockMode, mockData: this.mockData }),
       createBackupFn: () => this.createBackup(),
       onDbChange: payload => this.broadcastDbChange(payload),
+      onLog: (ev, msg) => this.log(ev, msg)
+    });
+
+    this.portalUpdater = new PortalUpdater({
+      dataDirectory: this.dataDirectory,
       onLog: (ev, msg) => this.log(ev, msg)
     });
   }
@@ -635,7 +641,7 @@ host    all             all             172.16.0.0/12           md5
   // ============================================================
 
   getPortalAssets() {
-    const portalRoot = path.join(__dirname, '..', '..', 'obgyne-supabase');
+    const portalRoot = this.portalUpdater.resolveActivePortalDir();
     const assets = {
       html: path.join(portalRoot, 'index.html'),
       styles: path.join(portalRoot, 'styles.css'),
@@ -977,7 +983,6 @@ host    all             all             172.16.0.0/12           md5
     const syncStatus = await this.syncService.getStatus();
 
     return {
-      testMode: true,
       portal: {
         running: Boolean(this.portalServer),
         port: this.portalPort,
@@ -985,7 +990,8 @@ host    all             all             172.16.0.0/12           md5
         mdnsUrl: mdnsStatus.url,
         lanUrls: addresses.map(ip => 'http://' + ip + ':' + this.portalPort + '/clinic'),
         startedAt: this.startedAt,
-        wsClients: this.wsBroadcaster.clientCount()
+        wsClients: this.wsBroadcaster.clientCount(),
+        version: this.getPortalVersionInfo()
       },
       mdns: mdnsStatus,
       database: {
@@ -1016,135 +1022,43 @@ host    all             all             172.16.0.0/12           md5
   }
 
   // ============================================================
-  // Google Drive Upload (requires user configuration)
+  // Portal Updates (https://github.com/juarejunjoseph/obgyne-supabase.git)
   // ============================================================
 
-  async uploadToGoogleDrive(localPath, folderId = null) {
-    if (!fs.existsSync(localPath)) throw new Error('Backup file not found');
-
-    // Check for Google Drive configuration
-    const configPath = path.join(this.dataDirectory, 'gdrive-config.json');
-    if (!fs.existsSync(configPath)) {
-      throw new Error('Google Drive not configured. Set up credentials first via settings.');
-    }
-
-    const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    const token = config.accessToken;
-
-    if (!token) {
-      throw new Error('Authentication required. Please sign in to Google Drive.');
-    }
-
-    const fileName = path.basename(localPath);
-    const fileContent = fs.readFileSync(localPath);
-    const fileSize = fileContent.length;
-
-    // Upload using Google Drive REST API
-    const fetch = (await import('node-fetch')).default;
-
-    const metadata = {
-      name: fileName,
-      mimeType: 'application/sql'
-    };
-    if (folderId) metadata.parents = [folderId];
-
-    try {
-      const response = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart', {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${token}`,
-          'Content-Type': `multipart/related; boundary=foo_bar_baz`
-        },
-        body: `
---foo_bar_baz
-Content-Type: application/json; charset=UTF-8
-
-${JSON.stringify(metadata)}
---foo_bar_baz
-Content-Type: application/sql
-
-${fileContent}
---foo_bar_baz--`
-      });
-
-      if (!response.ok) {
-        const error = await response.json().catch(() => ({}));
-        throw new Error(`Upload failed: ${error.message || response.statusText}`);
-      }
-
-      const result = await response.json();
-      this.log('Upload', `Database uploaded to Google Drive: ${fileName}`);
-
-      return {
-        id: result.id,
-        name: result.name,
-        webViewLink: result.webViewLink
-      };
-    } catch (e) {
-      this.log('Upload', `Failed: ${e.message}`);
-      throw e;
-    }
+  getPortalVersionInfo() {
+    return this.portalUpdater.getLocalVersionInfo();
   }
 
-  async listGoogleDriveBackups(folderId = null) {
-    const configPath = path.join(this.dataDirectory, 'gdrive-config.json');
-    if (!fs.existsSync(configPath)) return [];
-
-    const config = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    const token = config.accessToken;
-
-    if (!token) return [];
-
-    const fetch = (await import('node-fetch')).default;
-
-    try {
-      let url = 'https://www.googleapis.com/drive/v3/files?q=mimeType=\'application/sql\'';
-      if (folderId) {
-        url += `+and+\'${folderId}'\ in+parents`;
-      }
-      url += '&fields=files(id,name,createdTime,webViewLink)&orderBy=createdTime desc';
-
-      const response = await fetch(url, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
-
-      if (!response.ok) return [];
-
-      const data = await response.json();
-      return data.files || [];
-    } catch {
-      return [];
-    }
+  async checkPortalUpdates() {
+    return this.portalUpdater.checkForUpdates();
   }
 
-  // ============================================================
-  // GitHub Release Updates (for installer updates)
-  // ============================================================
-
-  async checkForUpdates(currentVersion, repo = 'juarejunjoseph/obgyne-local-server-control-center') {
-    const fetch = (await import('node-fetch')).default;
-
-    try {
-      const response = await fetch(`https://api.github.com/repos/${repo}/releases/latest`);
-      if (!response.ok) return { available: false };
-
-      const release = await response.json();
-      const latest = release.tag_name.replace(/^v/, '');
-
-      if (latest === currentVersion) {
-        return { available: false, current: currentVersion };
-      }
-
-      return {
-        available: true,
-        current: currentVersion,
-        latest,
-        notes: release.body || '',
-        url: release.html_url
-      };
-    } catch (e) {
-      return { available: false, error: e.message };
+  async applyPortalUpdate() {
+    const wasRunning = Boolean(this.portalServer);
+    const result = await this.portalUpdater.applyUpdate();
+    if (wasRunning) {
+      await this.restartPortal();
     }
+    return result;
+  }
+
+  async seedFromJsonFile(jsonFilePath) {
+    if (!jsonFilePath || !fs.existsSync(jsonFilePath)) {
+      throw new Error('Backup JSON file not found');
+    }
+    const raw = JSON.parse(fs.readFileSync(jsonFilePath, 'utf8'));
+    const snapshot = raw.tables ? raw.tables : raw;
+    const res = await this.restoreOrMergeCloud({
+      mode: 'merge',
+      cloudSnapshot: {
+        patients: snapshot.patients || [],
+        appointments: snapshot.appointments || [],
+        visits: snapshot.visits || [],
+        clinical_documents: snapshot.clinical_documents || []
+      }
+    });
+    this.log('Seed', `Imported JSON backup (${res.inserted} inserted, ${res.updated} updated)`);
+    return res;
   }
 
   // ============================================================

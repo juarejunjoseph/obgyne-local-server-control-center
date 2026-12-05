@@ -1,9 +1,10 @@
-name: Build Windows test installer
+name: Build Windows Installer
 
 on:
   workflow_dispatch:
   push:
     branches:
+      - main
       - testing/electron-prototype
 
 permissions:
@@ -38,13 +39,13 @@ jobs:
           if (-not $installer) { throw 'Windows installer was not created.' }
           $process = Start-Process -FilePath $installer.FullName -ArgumentList '/S' -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Windows installer failed with exit code $($process.ExitCode)." }
-          $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Filter 'OB-Gyne Server Control Center TEST.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+          $app = Get-ChildItem "$env:LOCALAPPDATA\Programs" -Filter 'OB-Gyne Server Control Center.exe' -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $app) { throw 'Installed application was not found.' }
 
-      - name: Upload test installer
+      - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
-          name: OB-Gyne-Server-Control-Center-TEST-Windows-x64
+          name: OB-Gyne-Server-Control-Center-Windows-x64
           path: |
             dist/*Setup.exe
             dist/*.blockmap

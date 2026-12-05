@@ -46,7 +46,7 @@ function createWindow() {
     height: 900,
     minWidth: 1100,
     minHeight: 720,
-    title: 'OB-Gyne Server Control Center — TEST',
+    title: 'OB-Gyne Server Control Center',
     backgroundColor: '#f4f7f8',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -83,7 +83,7 @@ function createTray() {
   }
 
   tray = new Tray(icon.resize({ width: 16, height: 16 }));
-  tray.setToolTip('OB-Gyne Server Control Center — TEST');
+  tray.setToolTip('OB-Gyne Server Control Center');
   updateTrayMenu();
 
   tray.on('double-click', () => {
@@ -258,6 +258,29 @@ ipcMain.handle('backup:showFolder', async () => {
 ipcMain.handle('backup:restore', async (_event, backupFile) => {
   return manager.restoreBackup(backupFile);
 });
+ipcMain.handle('backup:exportSql', async () => {
+  const created = await manager.createBackup();
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+    title: 'Export SQL Backup',
+    defaultPath: path.basename(created),
+    filters: [{ name: 'SQL Files', extensions: ['sql'] }]
+  });
+  if (!canceled && filePath) {
+    fs.copyFileSync(created, filePath);
+    return filePath;
+  }
+  return created;
+});
+ipcMain.handle('backup:importSql', async () => {
+  const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+    title: 'Import SQL Backup',
+    properties: ['openFile'],
+    filters: [{ name: 'SQL Files', extensions: ['sql'] }]
+  });
+  if (canceled || !filePaths.length) return { canceled: true };
+  await manager.restoreBackup(filePaths[0]);
+  return { ok: true, file: filePaths[0] };
+});
 ipcMain.handle('backup:list', async () => {
   const folder = path.join(app.getPath('userData'), 'backups');
   if (!fs.existsSync(folder)) return [];
@@ -267,26 +290,10 @@ ipcMain.handle('backup:list', async () => {
     .sort((a, b) => b.mtime - a.mtime);
 });
 
-// Google Drive upload
-ipcMain.handle('backup:uploadToDrive', async (_event, localPath, folderId) => {
-  return manager.uploadToGoogleDrive(localPath, folderId);
-});
-ipcMain.handle('backup:listOnDrive', async (_event, folderId) => {
-  return manager.listGoogleDriveBackups(folderId);
-});
-
-// Save Google Drive configuration
-ipcMain.handle('gdrive:configure', async (_event, token, folderId) => {
-  const config = { accessToken: token, folderId, updatedAt: new Date().toISOString() };
-  const configPath = path.join(app.getPath('userData'), 'gdrive-config.json');
-  fs.writeFileSync(configPath, JSON.stringify(config, null, 2));
-  return { ok: true, configured: true };
-});
-ipcMain.handle('gdrive:config', async () => {
-  const configPath = path.join(app.getPath('userData'), 'gdrive-config.json');
-  if (!fs.existsSync(configPath)) return { configured: false };
-  return JSON.parse(fs.readFileSync(configPath, 'utf8'));
-});
+// Portal updates (https://github.com/juarejunjoseph/obgyne-supabase.git)
+ipcMain.handle('update:info', () => manager.getPortalVersionInfo());
+ipcMain.handle('update:check', () => manager.checkPortalUpdates());
+ipcMain.handle('update:apply', () => manager.applyPortalUpdate());
 
 // Incremental Supabase Sync & Conflict Resolution
 ipcMain.handle('sync:status', () => manager.getSyncStatus());
@@ -307,30 +314,19 @@ ipcMain.handle('sync:resolveConflict', async (_event, conflictId, resolution) =>
 ipcMain.handle('database:resetTestData', () => manager.resetLocalTestData());
 ipcMain.handle('database:factoryReset', (_event, confirmationText) => manager.factoryResetServer(confirmationText));
 
-// Seed data
+// Seed data from JSON backup
 ipcMain.handle('database:seed', async (_event, backupFile) => {
-  const seedScript = path.join(__dirname, '..', '..', 'obgyne-supabase', 'scripts', 'seed-backup.mjs');
-  if (!fs.existsSync(seedScript)) throw new Error('Seed script not found');
-  if (!backupFile || !fs.existsSync(backupFile)) throw new Error('Backup file not found');
-
-  const { spawn } = require('child_process');
-  return new Promise((resolve, reject) => {
-    const proc = spawn('node', [seedScript, backupFile, '--apply'], {
-      env: { ...process.env, DATABASE_URL: `postgresql://postgres@127.0.0.1:${manager.databasePort}/obgyne` },
-      stdio: 'pipe'
+  let targetFile = backupFile;
+  if (!targetFile) {
+    const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
+      title: 'Select Backup JSON File',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON Files', extensions: ['json'] }]
     });
-    let stdout = '', stderr = '';
-    proc.stdout.on('data', d => stdout += d.toString());
-    proc.stderr.on('data', d => stderr += d.toString());
-    proc.on('close', code => {
-      if (code === 0) {
-        manager.log('Seed', 'Database seeded from backup');
-        resolve({ ok: true, output: stdout });
-      } else {
-        reject(new Error(stderr || stdout || `Seed failed with code ${code}`));
-      }
-    });
-  });
+    if (canceled || !filePaths.length) return { canceled: true };
+    targetFile = filePaths[0];
+  }
+  return manager.seedFromJsonFile(targetFile);
 });
 
 // Auto-start settings
@@ -350,13 +346,3 @@ ipcMain.handle('autostart:set', async (_event, enabled) => {
 // Firewall status & setup
 ipcMain.handle('firewall:status', () => manager.getFirewallStatus());
 ipcMain.handle('firewall:configure', () => manager.configureWindowsFirewall());
-
-ipcMain.handle('prototype:notice', async (_event, action) => {
-  await dialog.showMessageBox(mainWindow, {
-    type: 'info',
-    title: 'Test prototype',
-    message: action + ' is intentionally disabled in this prototype.',
-    detail: 'No SQL data, Supabase project, firewall rule, or production record will be changed.'
-  });
-  return true;
-});

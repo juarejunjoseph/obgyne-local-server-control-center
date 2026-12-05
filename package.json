@@ -1,9 +1,9 @@
 {
   "name": "obgyne-local-server-control-center",
-  "version": "0.1.0-test",
+  "version": "1.0.0",
   "private": true,
   "author": "Jun Joseph Juare",
-  "description": "Test prototype for the OB-Gyne Local Server Control Center",
+  "description": "OB-Gyne Local Server Control Center",
   "main": "src/main.js",
   "scripts": {
     "start": "electron .",
@@ -21,7 +21,7 @@
   },
   "build": {
     "appId": "ph.obgyne.localserver.controlcenter",
-    "productName": "OB-Gyne Server Control Center TEST",
+    "productName": "OB-Gyne Server Control Center",
     "asar": true,
     "directories": {
       "output": "dist"
@@ -44,7 +44,7 @@
     ],
     "win": {
       "target": "nsis",
-      "artifactName": "OB-Gyne-Server-Control-Center-TEST-${version}-Setup.${ext}"
+      "artifactName": "OB-Gyne-Server-Control-Center-${version}-Setup.${ext}"
     },
     "nsis": {
       "oneClick": false,
