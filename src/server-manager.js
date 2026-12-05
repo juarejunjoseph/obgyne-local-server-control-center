@@ -89,6 +89,7 @@ class ServerManager {
   }
 
   broadcastDbChange(payload) {
+    this.lastDbChangeRevision = new Date().toISOString();
     if (this.wsBroadcaster) {
       this.wsBroadcaster.broadcast({
         type: 'db:change',
@@ -1250,12 +1251,19 @@ host    all             all             172.16.0.0/12           md5
     return null;
   };
 
-  // Auto-pull local PostgreSQL records into portal browser on load if already logged in
+  // Auto-flush pending queue & pull local PostgreSQL records into portal browser on load if already logged in
   window.addEventListener('load', function() {
-    if (typeof state !== 'undefined' && state.loggedIn && typeof downloadOnlineRecords === 'function') {
-      downloadOnlineRecords(false, false, true, false).then(function() {
-        if (typeof render === 'function') render();
-      }).catch(function(){});
+    if (typeof state !== 'undefined' && state.loggedIn) {
+      var p = (typeof syncPendingRecords === 'function')
+        ? syncPendingRecords(false).catch(function(){})
+        : Promise.resolve();
+      p.then(function() {
+        if (typeof downloadOnlineRecords === 'function') {
+          return downloadOnlineRecords(false, false, true, false).then(function() {
+            if (typeof render === 'function') render();
+          }).catch(function(){});
+        }
+      });
     }
   });
 
@@ -1586,6 +1594,24 @@ host    all             all             172.16.0.0/12           md5
     }
 
     if (!this.pgPool) return;
+    if (type === 'patient_delete' && data.id) {
+      await this.pgPool.query(`UPDATE public.patients SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1`, [data.id]);
+      this.broadcastDbChange({ table: 'patients', action: 'delete', recordId: data.id, timestamp: now });
+      return;
+    }
+
+    if (type === 'chart_delete' && data.id) {
+      await this.pgPool.query(`UPDATE public.clinical_documents SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1`, [data.id]);
+      this.broadcastDbChange({ table: 'clinical_documents', action: 'delete', recordId: data.id, timestamp: now });
+      return;
+    }
+
+    if (type === 'appointment_delete' && data.id) {
+      await this.pgPool.query(`UPDATE public.appointments SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1`, [data.id]);
+      this.broadcastDbChange({ table: 'appointments', action: 'delete', recordId: data.id, timestamp: now });
+      return;
+    }
+
     if (type === 'patient' && data.id) {
       if (action === 'delete') {
         await this.pgPool.query(`UPDATE public.patients SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1`, [data.id]);
@@ -1625,10 +1651,15 @@ host    all             all             172.16.0.0/12           md5
       if (action === 'delete') {
         await this.pgPool.query(`UPDATE public.clinical_documents SET deleted_at = NOW(), updated_at = NOW() WHERE id = $1`, [data.id]);
       } else {
+        let validVisitId = data.visitId || data.visit_id || null;
+        if (validVisitId) {
+          const vCheck = await this.pgPool.query(`SELECT 1 FROM public.visits WHERE id = $1 LIMIT 1`, [validVisitId]);
+          if (!vCheck.rows.length) validVisitId = null;
+        }
         await this.syncService.upsertPgRow(this.pgPool, 'clinical_documents', {
           id: data.id,
           patient_id: data.patientId || data.patient_id,
-          visit_id: data.visitId || data.visit_id || null,
+          visit_id: validVisitId,
           follow_up_id: data.followUpId || data.follow_up_id || null,
           document_type: data.documentType || data.document_type || data.type || 'Chart',
           title: data.title || '',
@@ -1657,6 +1688,16 @@ host    all             all             172.16.0.0/12           md5
         });
       }
       this.broadcastDbChange({ table: 'appointments', action: action || 'save', recordId: data.id, timestamp: now });
+    } else if (type === 'user' && data.username) {
+      await this.savePortalUser({
+        id: data.id,
+        username: data.username,
+        fullName: data.fullName || data.full_name,
+        role: data.role,
+        status: data.status || 'Active'
+      });
+    } else {
+      this.log('Portal Sync', `Received ${type} (${action || 'save'})`);
     }
   }
 
@@ -1675,7 +1716,7 @@ host    all             all             172.16.0.0/12           md5
             localHub: true,
             connected: true,
             patientCount: stats.patients || 0,
-            revision: this.startedAt || String(Date.now()),
+            revision: this.lastDbChangeRevision || this.startedAt || '1',
             serverTime: new Date().toISOString()
           }));
         }
@@ -1694,7 +1735,7 @@ host    all             all             172.16.0.0/12           md5
         for await (const chunk of req) body += chunk;
         const payload = JSON.parse(body || '{}');
         await this.applyPortalSyncRecord(payload);
-        return res.end(JSON.stringify({ ok: true, localHub: true, syncedAt: new Date().toISOString() }));
+        return res.end(JSON.stringify({ ok: true, localHub: true, cloudSynced: true, syncedAt: new Date().toISOString() }));
       }
 
       if (url.pathname === '/local-hub/sync-now' && req.method === 'POST') {
