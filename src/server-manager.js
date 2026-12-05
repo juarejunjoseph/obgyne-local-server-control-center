@@ -237,23 +237,53 @@ class ServerManager {
   }
 
   findPostgresBinary(binary) {
-    // Check common Windows PostgreSQL installation paths
-    const possiblePaths = [
-      path.join(this.pgBinDir, binary + '.exe'),
-      `C:\\Program Files\\PostgreSQL\\17\\bin\\${binary}.exe`,
-      `C:\\Program Files\\PostgreSQL\\16\\bin\\${binary}.exe`,
-      `C:\\Program Files\\PostgreSQL\\15\\bin\\${binary}.exe`,
-      `C:\\Program Files\\PostgreSQL\\14\\bin\\${binary}.exe`,
-      `C:\\Program Files\\PostgreSQL\\13\\bin\\${binary}.exe`,
-      `C:\\Program Files (x86)\\PostgreSQL\\17\\bin\\${binary}.exe`,
-      `C:\\Program Files (x86)\\PostgreSQL\\16\\bin\\${binary}.exe`,
+    const exeName = process.platform === 'win32' ? `${binary}.exe` : binary;
+    const candidates = [
+      path.join(this.pgBinDir, exeName)
     ];
 
-    for (const p of possiblePaths) {
-      if (fs.existsSync(p)) {
-        this.pgBinDir = path.dirname(p);
-        return p;
+    if (process.platform === 'win32') {
+      const roots = [
+        'C:\\Program Files\\PostgreSQL',
+        'C:\\Program Files (x86)\\PostgreSQL',
+        'D:\\Program Files\\PostgreSQL',
+        'C:\\PostgreSQL'
+      ];
+      for (const root of roots) {
+        try {
+          if (fs.existsSync(root)) {
+            const versions = fs.readdirSync(root).sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+            for (const ver of versions) {
+              candidates.push(path.join(root, ver, 'bin', exeName));
+            }
+          }
+        } catch {}
       }
+      candidates.push(path.join('C:\\Program Files\\pgAdmin 4\\runtime', exeName));
+      if (process.env.LOCALAPPDATA) {
+        candidates.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'pgAdmin 4', 'runtime', exeName));
+      }
+    } else {
+      candidates.push(
+        path.join('/opt/homebrew/bin', exeName),
+        path.join('/usr/local/bin', exeName),
+        path.join('/Applications/Postgres.app/Contents/Versions/latest/bin', exeName)
+      );
+    }
+
+    // Search system PATH
+    const pathEnv = process.env.PATH || '';
+    for (const dir of pathEnv.split(path.delimiter).filter(Boolean)) {
+      candidates.push(path.join(dir, exeName));
+    }
+
+    for (const p of candidates) {
+      try {
+        if (fs.existsSync(p) && fs.statSync(p).isFile()) {
+          this.pgBinDir = path.dirname(p);
+          return p;
+        }
+      } catch {}
     }
     return null;
   }
@@ -289,9 +319,23 @@ host    all             all             172.16.0.0/12           md5
   }
 
   async startPostgreSQL() {
+    // Mock mode for development
+    if (this.mockMode) {
+      return this.startMockPostgreSQL();
+    }
+
+    // If PostgreSQL is already running (e.g., Windows Service), connect pool & verify schema immediately
+    const alreadyRunning = await this.checkPort(this.databasePort);
+    if (alreadyRunning) {
+      this.log('PostgreSQL', 'Detected running PostgreSQL on port ' + this.databasePort);
+      if (!this.pgPool) {
+        await this.initDatabaseSchema();
+      }
+      return true;
+    }
+
     await this.ensurePostgreSQL();
 
-    // Mock mode for development
     if (this.mockMode) {
       return this.startMockPostgreSQL();
     }
@@ -299,13 +343,6 @@ host    all             all             172.16.0.0/12           md5
     const pgCtlPath = this.findPostgresBinary('pg_ctl');
     if (!pgCtlPath) {
       throw new Error('pg_ctl not found. PostgreSQL binaries need to be installed.');
-    }
-
-    // Check if already running
-    const connected = await this.checkPort(this.databasePort);
-    if (connected) {
-      this.log('PostgreSQL', 'Already running on port ' + this.databasePort);
-      return true;
     }
 
     this.log('PostgreSQL', 'Starting PostgreSQL server...');
@@ -647,7 +684,22 @@ host    all             all             172.16.0.0/12           md5
 
     const psqlPath = this.findPostgresBinary('psql');
     if (!psqlPath) {
-      throw new Error('psql not found. PostgreSQL binaries need to be installed.');
+      // Fallback for plain SQL files without COPY FROM stdin when psql binary isn't installed locally
+      if (this.pgPool) {
+        const sqlContent = fs.readFileSync(backupFile, 'utf8');
+        if (!/COPY\s+.*\s+FROM\s+stdin;/i.test(sqlContent)) {
+          const cleanedSql = sqlContent
+            .split(/\r?\n/)
+            .filter(line => !line.trim().startsWith('\\'))
+            .join('\n');
+          await this.pgPool.query(cleanedSql);
+          this.log('Restore', `SQL restored via pgPool from: ${path.basename(backupFile)}`);
+          await this.ensurePerformanceIndexesAndSyncSchema();
+          this.broadcastDbChange({ table: 'all', action: 'restore', timestamp: new Date().toISOString() });
+          return true;
+        }
+      }
+      throw new Error('psql not found. Install PostgreSQL (or add its bin folder to PATH) to restore SQL/Dump backups.');
     }
 
     // For plain SQL format, use psql
