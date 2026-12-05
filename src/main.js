@@ -273,9 +273,13 @@ ipcMain.handle('backup:exportSql', async () => {
 });
 ipcMain.handle('backup:importSql', async () => {
   const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, {
-    title: 'Import SQL Backup',
+    title: 'Import SQL or PostgreSQL Dump',
     properties: ['openFile'],
-    filters: [{ name: 'SQL Files', extensions: ['sql'] }]
+    filters: [
+      { name: 'Database Backups (*.dump, *.sql)', extensions: ['dump', 'sql', 'backup'] },
+      { name: 'PostgreSQL Dump (*.dump)', extensions: ['dump', 'backup'] },
+      { name: 'SQL Files (*.sql)', extensions: ['sql'] }
+    ]
   });
   if (canceled || !filePaths.length) return { canceled: true };
   await manager.restoreBackup(filePaths[0]);
@@ -285,7 +289,7 @@ ipcMain.handle('backup:list', async () => {
   const folder = path.join(app.getPath('userData'), 'backups');
   if (!fs.existsSync(folder)) return [];
   return fs.readdirSync(folder)
-    .filter(f => f.endsWith('.sql') || f.endsWith('.json'))
+    .filter(f => f.endsWith('.sql') || f.endsWith('.dump') || f.endsWith('.backup') || f.endsWith('.json'))
     .map(f => ({ name: f, path: path.join(folder, f), mtime: fs.statSync(path.join(folder, f)).mtime }))
     .sort((a, b) => b.mtime - a.mtime);
 });

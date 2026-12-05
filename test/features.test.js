@@ -241,6 +241,13 @@ test('PortalUpdater resolves active portal directory and seeds from JSON backup'
     assert.equal(res.ok, true);
     assert.equal(res.inserted, 1);
     assert.equal(manager.mockData.patients.length, 1);
+
+    const dumpPath = path.join(dir, 'clinic.dump');
+    fs.writeFileSync(dumpPath, 'PGDMP');
+    assert.equal(manager.isPgCustomDump(dumpPath), true);
+    const sqlPath = path.join(dir, 'clinic.sql');
+    fs.writeFileSync(sqlPath, '-- SQL');
+    assert.equal(manager.isPgCustomDump(sqlPath), false);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

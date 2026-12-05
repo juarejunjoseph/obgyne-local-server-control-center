@@ -581,6 +581,20 @@ host    all             all             172.16.0.0/12           md5
     return backupFile;
   }
 
+  isPgCustomDump(backupFile) {
+    const ext = path.extname(backupFile).toLowerCase();
+    if (ext === '.dump' || ext === '.backup') return true;
+    try {
+      const fd = fs.openSync(backupFile, 'r');
+      const buf = Buffer.alloc(5);
+      fs.readSync(fd, buf, 0, 5, 0);
+      fs.closeSync(fd);
+      return buf.toString('ascii') === 'PGDMP';
+    } catch {
+      return false;
+    }
+  }
+
   async restoreBackup(backupFile) {
     // Mock mode for development
     if (this.mockMode) {
@@ -589,14 +603,53 @@ host    all             all             172.16.0.0/12           md5
 
     if (!fs.existsSync(backupFile)) throw new Error('Backup file not found');
 
-    const pgRestorePath = this.findPostgresBinary('psql');
-    if (!pgRestorePath) {
+    if (this.isPgCustomDump(backupFile)) {
+      const pgRestorePath = this.findPostgresBinary('pg_restore');
+      if (!pgRestorePath) {
+        throw new Error('pg_restore not found. PostgreSQL binaries need to be installed.');
+      }
+
+      await new Promise((resolve, reject) => {
+        const pgRestore = spawn(pgRestorePath, [
+          '-h', '127.0.0.1',
+          '-p', String(this.databasePort),
+          '-U', 'postgres',
+          '-d', 'obgyne',
+          '--clean',
+          '--if-exists',
+          '--no-owner',
+          '--no-privileges',
+          backupFile
+        ], { env: { ...process.env, PGPASSWORD: '' } });
+
+        let stderr = '';
+        pgRestore.stderr.on('data', data => stderr += data.toString());
+
+        pgRestore.on('close', code => {
+          // pg_restore may exit with 1 on non-fatal warnings (e.g., IF EXISTS notices)
+          if (code === 0 || (code === 1 && !/FATAL:|could not connect|error:/i.test(stderr))) {
+            this.log('Restore', `Custom dump restored from: ${path.basename(backupFile)}`);
+            resolve(true);
+          } else {
+            this.log('Restore', `pg_restore failed: ${stderr}`);
+            reject(new Error(`Restore failed: ${stderr}`));
+          }
+        });
+      });
+
+      await this.ensurePerformanceIndexesAndSyncSchema();
+      this.broadcastDbChange({ table: 'all', action: 'restore', timestamp: new Date().toISOString() });
+      return true;
+    }
+
+    const psqlPath = this.findPostgresBinary('psql');
+    if (!psqlPath) {
       throw new Error('psql not found. PostgreSQL binaries need to be installed.');
     }
 
     // For plain SQL format, use psql
-    return new Promise((resolve, reject) => {
-      const psql = spawn(pgRestorePath, [
+    await new Promise((resolve, reject) => {
+      const psql = spawn(psqlPath, [
         '-h', '127.0.0.1',
         '-p', String(this.databasePort),
         '-U', 'postgres',
@@ -619,6 +672,10 @@ host    all             all             172.16.0.0/12           md5
         }
       });
     });
+
+    await this.ensurePerformanceIndexesAndSyncSchema();
+    this.broadcastDbChange({ table: 'all', action: 'restore', timestamp: new Date().toISOString() });
+    return true;
   }
 
   async restoreMockBackup(backupFile) {
@@ -631,7 +688,7 @@ host    all             all             172.16.0.0/12           md5
     const backupDir = path.join(this.dataDirectory, 'backups');
     if (!fs.existsSync(backupDir)) return [];
     return fs.readdirSync(backupDir)
-      .filter(f => f.endsWith('.sql') || f.endsWith('.json'))
+      .filter(f => f.endsWith('.sql') || f.endsWith('.dump') || f.endsWith('.backup') || f.endsWith('.json'))
       .map(f => ({ name: f, path: path.join(backupDir, f), mtime: fs.statSync(path.join(backupDir, f)).mtime }))
       .sort((a, b) => b.mtime - a.mtime);
   }
