@@ -1184,10 +1184,29 @@ host    all             all             172.16.0.0/12           md5
   localPortalBridgeScript() {
     return `<script>
 (function(){
-  // Recognize Server Control Center on any port (8780, obgyne-clinic.local, LAN IP)
+  // Configure portal to run local-first against Server Control Center on any port (8780 / obgyne-clinic.local)
   window.isRunningFromLocalHub = function() { return true; };
   window.isOnlineSyncEnabled = function() { return true; };
   window.isCloudDatabaseEnabled = function() { return true; };
+  try { localStorage.setItem('obgyne_supabase_sync_authorized_v1', 'local-hub'); } catch (e) {}
+
+  var origGetDatabaseConfig = window.getDatabaseConfig;
+  window.getDatabaseConfig = function() {
+    var base = (typeof origGetDatabaseConfig === 'function') ? origGetDatabaseConfig() : {};
+    return Object.assign({}, base, {
+      enabled: true,
+      localHubEnabled: true,
+      localHubUrl: location.origin,
+      preferLocalHub: true
+    });
+  };
+
+  // Unregister stale service workers so clinic browsers never serve old cached HTML/JS
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.getRegistrations().then(function(regs) {
+      regs.forEach(function(r) { r.unregister(); });
+    }).catch(function(){});
+  }
 
   var origAuth = window.authenticateUser;
   window.authenticateUser = async function(username, password) {
@@ -1649,11 +1668,14 @@ host    all             all             172.16.0.0/12           md5
       if (url.pathname === '/.netlify/functions/sync-snapshot' && req.method === 'GET') {
         const mode = url.searchParams.get('mode') || 'ping';
         if (mode === 'ping') {
+          const stats = await this.getDatabaseStats().catch(() => ({ patients: 0 }));
           return res.end(JSON.stringify({
             ok: true,
             mode: 'ping',
             localHub: true,
             connected: true,
+            patientCount: stats.patients || 0,
+            revision: this.startedAt || String(Date.now()),
             serverTime: new Date().toISOString()
           }));
         }
