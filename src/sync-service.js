@@ -308,10 +308,16 @@ class SyncService {
       'Accept': 'application/json'
     };
 
-    const apptsRes = await fetch(
+    let apptsRes = await fetch(
       `${cfg.endpoint}/rest/v1/appointments?deleted_at=is.null&or=(booking_source.eq.website,created_by.eq.website)&select=*&order=appointment_date.desc,appointment_time.asc`,
       { method: 'GET', headers }
     );
+    if (apptsRes.status === 400) {
+      apptsRes = await fetch(
+        `${cfg.endpoint}/rest/v1/appointments?deleted_at=is.null&created_by=eq.website&select=*&order=appointment_date.desc,appointment_time.asc`,
+        { method: 'GET', headers }
+      );
+    }
     if (!apptsRes.ok) {
       const txt = await apptsRes.text().catch(() => apptsRes.statusText);
       throw new Error(`Website bookings fetch failed (${apptsRes.status}): ${txt}`);
