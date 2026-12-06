@@ -342,6 +342,11 @@ ipcMain.handle('sync:resolveConflict', async (_event, conflictId, resolution) =>
 ipcMain.handle('database:resetTestData', () => manager.resetLocalTestData());
 ipcMain.handle('database:factoryReset', (_event, confirmationText) => manager.factoryResetServer(confirmationText));
 
+// Website Announcement, Doctor Presence & Online Bookings Monitor
+ipcMain.handle('website:getSummary', () => manager.getWebsiteBookingsSummary());
+ipcMain.handle('website:saveSettings', (_event, opts) => manager.saveWebsiteSettings(opts));
+ipcMain.handle('website:syncBookings', () => manager.syncWebsiteBookingsNow());
+
 // Seed data from JSON backup
 ipcMain.handle('database:seed', async (_event, backupFile) => {
   let targetFile = backupFile;

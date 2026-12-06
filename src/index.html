@@ -26,6 +26,8 @@
       <button class="nav" data-target="section-portal">Network &amp; mDNS</button>
       <button class="nav" data-target="section-backup">Backups</button>
       <button class="nav" data-target="section-sync">Supabase Sync</button>
+      <button class="nav" data-target="section-website">Website Bookings</button>
+      <button class="nav" data-target="section-users">Portal Users</button>
       <button class="nav" data-target="section-updates">Portal Updates</button>
       <button class="nav" data-target="section-reset">Reset Controls</button>
       <button class="nav" data-target="section-activity">Activity Log</button>
@@ -162,6 +164,57 @@
             </div>
           </div>
           <div class="small-note" style="padding-top:8px">Boots immediately from local PostgreSQL. Syncs only modified records (updated_at &gt; last_synced_at).</div>
+        </section>
+      </div>
+
+      <!-- Row 4.2: Clinic Announcement, Doctor Presence & Website Bookings Monitor -->
+      <div id="section-website" class="grid one" style="margin-bottom:16px">
+        <section class="panel">
+          <div class="panel-title">Official Website Status, Clinic Announcement &amp; Booked Appointments Monitor</div>
+          <div class="sync-grid">
+            <div class="sync-config-box">
+              <div class="sync-subhead">Website Doctor Status &amp; Clinic Announcement</div>
+              <div class="status-list" style="margin-bottom:10px;border:1px solid #e1e8ea;background:#fff">
+                <div>
+                  <span>Doctor is In Today (auto-on when Control Center starts)</span>
+                  <label class="switch">
+                    <input type="checkbox" id="websiteDoctorOnlineToggle">
+                    <span class="slider"></span>
+                  </label>
+                </div>
+                <div>
+                  <span>Website availability</span>
+                  <span id="websiteDoctorStatusTag" class="tag neutral">Checking…</span>
+                </div>
+              </div>
+              <div class="form-field">
+                <label for="websiteAnnouncementInput">Clinic Announcement (shown on OB-Gyne booking website)</label>
+                <textarea id="websiteAnnouncementInput" rows="3" maxlength="1000" style="width:100%;padding:8px 10px;border:1px solid #b5c6cb;font-size:13px;font-family:inherit" placeholder="Write a clinic announcement for patients…"></textarea>
+              </div>
+              <div class="button-row" style="padding:8px 0 0">
+                <button id="saveWebsiteSettingsButton" class="primary">Publish Announcement &amp; Status</button>
+                <span id="websiteSettingsMessage" class="small-note" style="padding:0;align-self:center"></span>
+              </div>
+            </div>
+
+            <div>
+              <div class="sync-subhead" style="padding:11px 15px 4px">Website Booked Appointments</div>
+              <div class="status-list">
+                <div><span>Total online bookings</span><strong id="websiteBookingsTotal">0</strong></div>
+                <div><span>Booked for today</span><strong id="websiteBookingsToday">0</strong></div>
+                <div><span>Supabase &amp; Local DB sync</span><span id="websiteBookingsSyncTag" class="tag neutral">Checking…</span></div>
+              </div>
+              <div class="button-row" style="padding-bottom:8px">
+                <button id="syncWebsiteBookingsButton" class="primary">Sync Website Bookings Now</button>
+              </div>
+              <div style="max-height:220px;overflow-y:auto;border-top:1px solid #edf1f2">
+                <table>
+                  <thead><tr><th>Date</th><th>Time</th><th>Patient</th><th>Clinic / Service</th><th>Status</th><th>Sync</th></tr></thead>
+                  <tbody id="websiteBookingsRows"><tr><td colspan="6">No website bookings yet.</td></tr></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </section>
       </div>
 

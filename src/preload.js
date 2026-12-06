@@ -55,5 +55,9 @@ contextBridge.exposeInMainWorld('controlCenter', {
   pullFromSupabase: (opts) => ipcRenderer.invoke('sync:pullFromCloud', opts),
   previewCloudMerge: () => ipcRenderer.invoke('sync:previewMerge'),
   listSyncConflicts: () => ipcRenderer.invoke('sync:conflicts'),
-  resolveSyncConflict: (conflictId, resolution) => ipcRenderer.invoke('sync:resolveConflict', conflictId, resolution)
+  resolveSyncConflict: (conflictId, resolution) => ipcRenderer.invoke('sync:resolveConflict', conflictId, resolution),
+  // Website Announcement, Doctor Presence & Online Bookings Monitor
+  getWebsiteSummary: () => ipcRenderer.invoke('website:getSummary'),
+  saveWebsiteSettings: (opts) => ipcRenderer.invoke('website:saveSettings', opts),
+  syncWebsiteBookings: () => ipcRenderer.invoke('website:syncBookings')
 });

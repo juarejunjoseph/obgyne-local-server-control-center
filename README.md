@@ -33,4 +33,10 @@ installer on a clean Windows 11 computer before relying on it.
 
 ## Safety
 
-This branch is for fictional test data only. It does not connect to the production OB-Gyne repository, Netlify, or Supabase.
+Use test/synthetic data during development. Never place database passwords or `SUPABASE_SERVICE_ROLE_KEY` in browser code or Git.
+
+## Website Booking Monitor & Status Integration
+
+- **Clinic Availability & Announcement**: Starting or stopping the Local Server Control Center automatically sets `doctorOnline` (`true`/`false`) and publishes the clinic announcement to Local PostgreSQL and Supabase (`public.clinic_settings`, key `website_booking_settings`), which powers `OB-GYNE-WEBSITE`.
+- **Website Bookings Monitor**: Polls Supabase for `Online Booked` website appointments (`booking_source = 'website'`), syncs linked patients/appointments to the local database, displays total and today's booking counts, and records activity log events.
+- **Server-side Configuration**: Configure `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in server/Netlify settings or Control Center Sync configuration (never commit secret values).

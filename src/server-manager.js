@@ -676,6 +676,11 @@ host    all             all             172.16.0.0/12           md5
         deleted_at timestamptz,
         updated_at timestamptz not null default now()
       );
+      CREATE TABLE IF NOT EXISTS public.clinic_settings (
+        key text primary key,
+        value jsonb not null default '{}'::jsonb,
+        updated_at timestamptz not null default now()
+      );
       CREATE TABLE IF NOT EXISTS public.migration_imports (
         id uuid primary key default gen_random_uuid(),
         source_name text not null,
@@ -700,8 +705,23 @@ host    all             all             172.16.0.0/12           md5
       `ALTER TABLE IF EXISTS public.patients ADD COLUMN IF NOT EXISTS last_visit_date DATE`,
       `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS queue_number INTEGER`,
       `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS patient_name TEXT`,
+      `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS requester_name TEXT`,
+      `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS requester_age INTEGER`,
+      `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS requester_sex TEXT`,
+      `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS requester_civil_status TEXT`,
+      `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS requester_phone TEXT`,
+      `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS requester_email TEXT`,
+      `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS requester_address TEXT`,
+      `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS requester_referred_by TEXT`,
+      `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS clinic_location TEXT`,
+      `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS service TEXT`,
+      `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS booking_source TEXT DEFAULT 'clinic'`,
+      `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS reviewed_by TEXT`,
+      `ALTER TABLE IF EXISTS public.appointments ADD COLUMN IF NOT EXISTS reviewed_at TIMESTAMPTZ`,
+      `ALTER TABLE IF EXISTS public.appointments ALTER COLUMN patient_id DROP NOT NULL`,
       // Composite indexes for "Today's Patients & Appointments"
       `CREATE INDEX IF NOT EXISTS idx_appointments_date_status ON public.appointments (appointment_date, status)`,
+      `CREATE INDEX IF NOT EXISTS idx_appointments_source_status_date ON public.appointments (booking_source, status, appointment_date)`,
       `CREATE INDEX IF NOT EXISTS idx_visits_date_patient ON public.visits (visit_date, patient_id)`,
       `CREATE INDEX IF NOT EXISTS idx_patients_id_last_visit ON public.patients (id, last_visit_date)`,
       // Incremental sync support
@@ -1396,6 +1416,10 @@ host    all             all             172.16.0.0/12           md5
         this.log('Service', 'Portal started on port ' + this.portalPort);
         await this.mdns.start();
         this.syncService.startScheduler();
+        // Automatically mark Doctor as In Today when Control Center starts & monitor website bookings
+        this.saveWebsiteSettings({ doctorOnline: true }, { silent: true }).catch(() => {});
+        this.syncWebsiteBookingsNow({ silent: true }).catch(() => {});
+        this.startWebsiteSyncTimer();
         resolve(true);
       });
     });
@@ -1601,12 +1625,15 @@ host    all             all             172.16.0.0/12           md5
     const appointments = aRes.rows.map(r => ({
       id: r.id,
       patientId: r.patient_id,
-      patientName: r.resolved_patient_name || r.patient_name || '',
+      patientName: r.resolved_patient_name || r.patient_name || r.requester_name || '',
       appointmentDate: r.appointment_date,
       appointmentTime: r.appointment_time,
       status: r.status,
-      reason: r.reason,
+      reason: r.reason || r.service,
       notes: r.notes,
+      clinicLocation: r.clinic_location || '',
+      service: r.service || r.reason || '',
+      bookingSource: r.booking_source || (r.created_by === 'website' ? 'website' : 'clinic'),
       createdAt: r.created_at,
       updatedAt: r.updated_at,
       syncStatus: 'synced'
@@ -1981,6 +2008,8 @@ host    all             all             172.16.0.0/12           md5
   }
 
   async stopPortal() {
+    this.stopWebsiteSyncTimer();
+    this.saveWebsiteSettings({ doctorOnline: false }, { silent: true }).catch(() => {});
     this.syncService.stopScheduler();
     await this.mdns.stop();
     this.wsBroadcaster.closeAll();
@@ -2029,6 +2058,9 @@ host    all             all             172.16.0.0/12           md5
 
     const mdnsStatus = this.mdns.status();
     const syncStatus = await this.syncService.getStatus();
+    const websiteSummary = await this.getWebsiteBookingsSummary().catch(() => ({
+      totalCount: 0, todayCount: 0, bookings: [], settings: this.getWebsiteSettings()
+    }));
 
     return {
       portal: {
@@ -2049,6 +2081,7 @@ host    all             all             172.16.0.0/12           md5
         ...dbStats
       },
       sync: syncStatus,
+      website: websiteSummary,
       network: { addresses },
       clients: this.activeClients(),
       activity: this.activity
@@ -2107,6 +2140,177 @@ host    all             all             172.16.0.0/12           md5
     });
     this.log('Seed', `Imported JSON backup (${res.inserted} inserted, ${res.updated} updated)`);
     return res;
+  }
+
+  // ============================================================
+  // Website Status, Clinic Announcement & Bookings Monitor
+  // ============================================================
+
+  websiteSettingsPath() {
+    return path.join(this.dataDirectory, 'website-settings.json');
+  }
+
+  getWebsiteSettings() {
+    const defaults = {
+      announcement: '',
+      doctorOnline: Boolean(this.portalServer),
+      availabilityOverrides: {},
+      closures: [],
+      updatedAt: null
+    };
+    const p = this.websiteSettingsPath();
+    if (!fs.existsSync(p)) return defaults;
+    try {
+      return { ...defaults, ...JSON.parse(fs.readFileSync(p, 'utf8')) };
+    } catch {
+      return defaults;
+    }
+  }
+
+  async saveWebsiteSettings(patch = {}, { silent = false } = {}) {
+    const prev = this.getWebsiteSettings();
+    const next = {
+      ...prev,
+      ...patch,
+      updatedAt: new Date().toISOString()
+    };
+    fs.mkdirSync(this.dataDirectory, { recursive: true });
+    fs.writeFileSync(this.websiteSettingsPath(), JSON.stringify(next, null, 2));
+
+    if (!this.mockMode && this.pgPool) {
+      try {
+        await this.pgPool.query(
+          `INSERT INTO public.clinic_settings (key, value, updated_at)
+           VALUES ('website_booking_settings', $1, NOW())
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()`,
+          [JSON.stringify(next)]
+        );
+      } catch {}
+    }
+
+    let supabaseSynced = false;
+    let supabaseError = '';
+    try {
+      const pubRes = await this.syncService.publishWebsiteSettingsToSupabase(next);
+      supabaseSynced = !pubRes.localOnly;
+      if (pubRes.localOnly) supabaseError = 'Supabase not configured';
+    } catch (err) {
+      supabaseError = err.message;
+      if (!silent) {
+        this.log('Website', `Publish warning: ${err.message}`);
+      }
+    }
+
+    if (!silent) {
+      this.log('Website', `Updated clinic announcement & status (${next.doctorOnline ? 'Doctor is In' : 'Doctor is Out'})`);
+    }
+    return {
+      ok: true,
+      settings: next,
+      publishedToSupabase: supabaseSynced,
+      supabaseSynced,
+      supabaseError
+    };
+  }
+
+  async getWebsiteBookingsSummary() {
+    const today = new Date().toISOString().slice(0, 10);
+    const settings = this.getWebsiteSettings();
+    const syncCfg = this.syncService.readConfig();
+    let rows = [];
+
+    if (this.mockMode) {
+      rows = (this.mockData.appointments || [])
+        .filter(a => !a.deleted_at && (a.booking_source === 'website' || a.bookingSource === 'website' || a.created_by === 'website' || a.status === 'Online Booked'))
+        .map(a => ({
+          id: a.id,
+          patientName: a.patient_name || a.patientName || a.requester_name || '',
+          date: String(a.appointment_date || a.appointmentDate || '').slice(0, 10),
+          time: a.appointment_time || a.appointmentTime || '',
+          clinicLocation: a.clinic_location || a.clinicLocation || '',
+          service: a.service || a.reason || '',
+          status: a.status || 'Online Booked',
+          syncedLocal: true,
+          syncedSupabase: Boolean(a.last_synced_at || syncCfg.configured)
+        }));
+    } else if (this.pgPool) {
+      try {
+        const res = await this.pgPool.query(`
+          SELECT a.id,
+                 COALESCE(p.name, a.requester_name, a.patient_name, 'Online Patient') AS patient_name,
+                 a.appointment_date::text AS date,
+                 coalesce(a.appointment_time::text, '') AS time,
+                 coalesce(a.clinic_location, '') AS clinic_location,
+                 coalesce(a.service, a.reason, '') AS service,
+                 a.status,
+                 a.last_synced_at
+          FROM public.appointments a
+          LEFT JOIN public.patients p ON p.id = a.patient_id
+          WHERE a.deleted_at IS NULL
+            AND (a.booking_source = 'website' OR a.created_by = 'website' OR a.status = 'Online Booked')
+          ORDER BY a.appointment_date DESC, a.appointment_time ASC
+          LIMIT 100
+        `);
+        rows = res.rows.map(r => ({
+          id: r.id,
+          patientName: r.patient_name,
+          date: String(r.date || '').slice(0, 10),
+          time: String(r.time || '').slice(0, 5),
+          clinicLocation: r.clinic_location,
+          service: r.service,
+          status: r.status,
+          syncedLocal: true,
+          syncedSupabase: Boolean(r.last_synced_at || syncCfg.configured)
+        }));
+      } catch {}
+    }
+
+    const todayCount = rows.filter(r => r.date === today).length;
+    return {
+      totalCount: rows.length,
+      todayCount,
+      bookings: rows,
+      settings,
+      supabaseConfigured: Boolean(syncCfg.configured),
+      lastSyncedAt: this.lastWebsiteSyncAt || syncCfg.lastSync || null
+    };
+  }
+
+  async syncWebsiteBookingsNow({ silent = false } = {}) {
+    try {
+      const pullRes = await this.syncService.pullWebsiteBookings();
+      if (pullRes.ok) {
+        this.lastWebsiteSyncAt = new Date().toISOString();
+      }
+      const summary = await this.getWebsiteBookingsSummary();
+      if (!silent && pullRes.ok) {
+        this.log('Website Booking', `Checked website bookings (${pullRes.count} total, ${pullRes.newBookings} new)`);
+      }
+      return {
+        ...pullRes,
+        totalCount: summary.totalCount,
+        todayCount: summary.todayCount,
+        summary
+      };
+    } catch (err) {
+      if (!silent) this.log('Website Booking', `Sync error: ${err.message}`);
+      throw err;
+    }
+  }
+
+  startWebsiteSyncTimer() {
+    this.stopWebsiteSyncTimer();
+    this.websiteSyncTimer = setInterval(() => {
+      this.syncWebsiteBookingsNow({ silent: true }).catch(() => {});
+    }, 60000);
+    if (this.websiteSyncTimer.unref) this.websiteSyncTimer.unref();
+  }
+
+  stopWebsiteSyncTimer() {
+    if (this.websiteSyncTimer) {
+      clearInterval(this.websiteSyncTimer);
+      this.websiteSyncTimer = null;
+    }
   }
 
   // ============================================================

@@ -249,6 +249,127 @@ class SyncService {
     return { ok: true, synced, perTable, lastSync: now };
   }
 
+  async fetchWebsiteSettingsFromSupabase(cfg) {
+    const res = await fetch(`${cfg.endpoint}/rest/v1/clinic_settings?key=eq.website_booking_settings&select=value`, {
+      method: 'GET',
+      headers: {
+        'apikey': cfg.token,
+        'Authorization': `Bearer ${cfg.token}`,
+        'Accept': 'application/json'
+      }
+    });
+    if (!res.ok) return null;
+    const rows = await res.json();
+    return Array.isArray(rows) && rows[0]?.value ? rows[0].value : null;
+  }
+
+  async publishWebsiteSettingsToSupabase(settingsValue) {
+    const cfg = this.readConfig();
+    if (!cfg.configured || !cfg.endpoint || cfg.endpoint.includes('.example.com')) {
+      return { ok: true, localOnly: true };
+    }
+
+    const url = `${cfg.endpoint}/rest/v1/clinic_settings`;
+    const headers = {
+      'Content-Type': 'application/json',
+      'Prefer': 'resolution=merge-duplicates',
+      'apikey': cfg.token,
+      'Authorization': `Bearer ${cfg.token}`
+    };
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify([{
+        key: 'website_booking_settings',
+        value: settingsValue,
+        updated_at: new Date().toISOString()
+      }])
+    });
+
+    if (!res.ok) {
+      const txt = await res.text().catch(() => res.statusText);
+      throw new Error(`Failed to publish website settings (${res.status}): ${txt}`);
+    }
+
+    this.onLog('Website', `Published clinic status (${settingsValue.doctorOnline ? 'Doctor In' : 'Doctor Out'}) & announcement to Supabase`);
+    return { ok: true, localOnly: false };
+  }
+
+  async pullWebsiteBookings() {
+    const cfg = this.readConfig();
+    if (!cfg.configured || !cfg.endpoint || cfg.endpoint.includes('.example.com')) {
+      return { ok: false, skipped: true, reason: 'Supabase not configured' };
+    }
+
+    const headers = {
+      'apikey': cfg.token,
+      'Authorization': `Bearer ${cfg.token}`,
+      'Accept': 'application/json'
+    };
+
+    const apptsRes = await fetch(
+      `${cfg.endpoint}/rest/v1/appointments?deleted_at=is.null&or=(booking_source.eq.website,created_by.eq.website)&select=*&order=appointment_date.desc,appointment_time.asc`,
+      { method: 'GET', headers }
+    );
+    if (!apptsRes.ok) {
+      const txt = await apptsRes.text().catch(() => apptsRes.statusText);
+      throw new Error(`Website bookings fetch failed (${apptsRes.status}): ${txt}`);
+    }
+    const bookings = await apptsRes.json();
+    const patientIds = [...new Set((bookings || []).map(b => b.patient_id).filter(Boolean))];
+    let patients = [];
+    if (patientIds.length) {
+      const idList = patientIds.map(id => `"${String(id).replace(/"/g, '')}"`).join(',');
+      const pRes = await fetch(
+        `${cfg.endpoint}/rest/v1/patients?id=in.(${encodeURIComponent(idList)})&select=*`,
+        { method: 'GET', headers }
+      );
+      if (pRes.ok) {
+        patients = await pRes.json();
+      }
+    }
+
+    const now = new Date().toISOString();
+    let newBookings = 0;
+
+    if (this.isMock()) {
+      const pList = this.getMockData().patients || (this.getMockData().patients = []);
+      for (const p of patients) {
+        if (!pList.some(x => x.id === p.id)) {
+          pList.unshift({ ...p, last_synced_at: now });
+        }
+      }
+      const aList = this.getMockData().appointments || (this.getMockData().appointments = []);
+      for (const b of bookings) {
+        const idx = aList.findIndex(x => x.id === b.id);
+        if (idx < 0) {
+          aList.unshift({ ...b, last_synced_at: now });
+          newBookings += 1;
+        } else {
+          aList[idx] = { ...aList[idx], ...b, last_synced_at: now };
+        }
+      }
+    } else if (this.getPgPool()) {
+      const pool = this.getPgPool();
+      for (const p of patients) {
+        await this.upsertPgRow(pool, 'patients', { ...p, last_synced_at: now });
+      }
+      for (const b of bookings) {
+        const existing = await pool.query(`SELECT id FROM public.appointments WHERE id = $1 LIMIT 1`, [b.id]);
+        if (!existing.rows.length) newBookings += 1;
+        await this.upsertPgRow(pool, 'appointments', { ...b, last_synced_at: now });
+      }
+    }
+
+    if (newBookings > 0) {
+      this.onLog('Website Booking', `Synced ${newBookings} new online booking(s) from Supabase into local database`);
+      this.onDbChange({ table: 'appointments', action: 'website_sync', count: newBookings, timestamp: now });
+    }
+
+    return { ok: true, count: bookings.length, newBookings, bookings };
+  }
+
   async fetchTableFromSupabase(cfg, table) {
     const pageSize = 1000;
     let offset = 0;

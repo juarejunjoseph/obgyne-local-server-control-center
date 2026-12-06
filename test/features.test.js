@@ -435,3 +435,77 @@ test('Pre-import and pre-merge diff previews calculate new vs existing rows accu
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Website Monitor publishes doctor availability and syncs Online Booked appointments', async () => {
+  const { manager, dir } = makeTempManager();
+  const originalFetch = global.fetch;
+  const publishedPayloads = [];
+  const today = new Date().toISOString().slice(0, 10);
+
+  try {
+    await manager.configureSync('https://demo.supabase.co', 'test-service-key', false, '18:00');
+    global.fetch = async (url, options = {}) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/rest/v1/clinic_settings') && options.method === 'POST') {
+        publishedPayloads.push(JSON.parse(options.body));
+        return { ok: true, status: 201, json: async () => [] };
+      }
+      if (urlStr.includes('/rest/v1/appointments')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ([
+            {
+              id: 'appt-web-1',
+              patient_id: 'pat-web-1',
+              requester_name: 'Synthetic Test Patient',
+              appointment_date: today,
+              appointment_time: '09:30',
+              clinic_location: 'Capiz Doctors Hospital',
+              service: 'Prenatal Check-up',
+              status: 'Online Booked',
+              booking_source: 'website',
+              created_by: 'website'
+            }
+          ])
+        };
+      }
+      if (urlStr.includes('/rest/v1/patients')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ([
+            {
+              id: 'pat-web-1',
+              name: 'Synthetic Test Patient',
+              contact: '09170000001'
+            }
+          ])
+        };
+      }
+      return { ok: true, status: 200, json: async () => [] };
+    };
+
+    const saveRes = await manager.saveWebsiteSettings({
+      doctorOnline: true,
+      announcement: 'Clinic open 9 AM to 3 PM today.'
+    });
+    assert.equal(saveRes.ok, true);
+    assert.equal(saveRes.supabaseSynced, true);
+    assert.equal(publishedPayloads.length, 1);
+    assert.equal(publishedPayloads[0][0].key, 'website_booking_settings');
+    assert.equal(publishedPayloads[0][0].value.doctorOnline, true);
+
+    const syncRes = await manager.syncWebsiteBookingsNow();
+    assert.equal(syncRes.ok, true);
+    assert.equal(syncRes.totalCount, 1);
+    assert.equal(syncRes.todayCount, 1);
+    assert.equal(syncRes.summary.bookings[0].patientName, 'Synthetic Test Patient');
+    assert.equal(syncRes.summary.bookings[0].status, 'Online Booked');
+    assert.equal(manager.mockData.patients.some(p => p.id === 'pat-web-1'), true);
+    assert.equal(manager.activity.some(a => a.event === 'Website Booking'), true);
+  } finally {
+    global.fetch = originalFetch;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

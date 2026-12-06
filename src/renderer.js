@@ -109,6 +109,8 @@ async function refresh() {
     $('recentActivity').innerHTML = recent.length
       ? recent.map(item => `<div class="client"><span><strong>${item.event}</strong> — ${item.details}</span><small style="color:#6c7e84">${timeLabel(item.time)}</small></div>`).join('')
       : '<div class="empty">No recent activity.</div>';
+
+    updateWebsiteMonitorUI(status.website);
   } finally {
     refreshing = false;
   }
@@ -516,6 +518,125 @@ if ($('savePortalUserButton')) {
       refreshPortalUsers();
     } catch (e) {
       $('portalUserMessage').textContent = 'Save failed: ' + e.message;
+    }
+  });
+}
+
+let websiteAnnouncementDirty = false;
+
+function escapeHtmlText(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function updateWebsiteMonitorUI(website) {
+  if (!website) return;
+  const settings = website.settings || {};
+  const toggle = $('websiteDoctorOnlineToggle');
+  const statusTag = $('websiteDoctorStatusTag');
+  const announcementInput = $('websiteAnnouncementInput');
+  const totalEl = $('websiteBookingsTotal');
+  const todayEl = $('websiteBookingsToday');
+  const syncTag = $('websiteBookingsSyncTag');
+  const rowsEl = $('websiteBookingsRows');
+
+  if (toggle) toggle.checked = Boolean(settings.doctorOnline);
+  if (statusTag) {
+    setTag(
+      statusTag,
+      Boolean(settings.doctorOnline),
+      'Doctor is In Today',
+      'The Doctor is Out'
+    );
+  }
+  if (announcementInput && !websiteAnnouncementDirty && document.activeElement !== announcementInput) {
+    announcementInput.value = settings.announcement || '';
+  }
+  if (totalEl) totalEl.textContent = String(website.totalCount || 0);
+  if (todayEl) todayEl.textContent = String(website.todayCount || 0);
+  if (syncTag) {
+    setTag(
+      syncTag,
+      Boolean(website.supabaseConfigured),
+      website.lastSyncedAt ? `Synced ${timeLabel(website.lastSyncedAt)}` : 'Supabase Connected',
+      'Local DB Only'
+    );
+  }
+  if (rowsEl) {
+    const list = Array.isArray(website.bookings) ? website.bookings : [];
+    rowsEl.innerHTML = list.length
+      ? list.map(item => `
+          <tr>
+            <td>${escapeHtmlText(item.date || '—')}</td>
+            <td>${escapeHtmlText(item.time || '—')}</td>
+            <td><strong>${escapeHtmlText(item.patientName || 'Patient')}</strong></td>
+            <td>${escapeHtmlText(item.clinicLocation || '—')} / ${escapeHtmlText(item.service || '—')}</td>
+            <td><span class="tag good">${escapeHtmlText(item.status || 'Online Booked')}</span></td>
+            <td>${item.syncedSupabase ? 'Supabase' : 'Local'}${item.syncedLocal ? ' + Local DB' : ''}</td>
+          </tr>
+        `).join('')
+      : '<tr><td colspan="6">No website bookings yet.</td></tr>';
+  }
+}
+
+if ($('websiteAnnouncementInput')) {
+  $('websiteAnnouncementInput').addEventListener('input', () => {
+    websiteAnnouncementDirty = true;
+  });
+}
+
+async function handleSaveWebsiteSettings() {
+  const doctorOnline = Boolean($('websiteDoctorOnlineToggle') && $('websiteDoctorOnlineToggle').checked);
+  const announcement = $('websiteAnnouncementInput') ? $('websiteAnnouncementInput').value : '';
+  if ($('websiteSettingsMessage')) {
+    $('websiteSettingsMessage').textContent = 'Saving and publishing website updates...';
+  }
+  try {
+    const res = await window.controlCenter.saveWebsiteSettings({ doctorOnline, announcement });
+    websiteAnnouncementDirty = false;
+    if ($('websiteSettingsMessage')) {
+      $('websiteSettingsMessage').textContent = res.supabaseSynced
+        ? 'Published to Local DB and Supabase.'
+        : 'Saved locally (Supabase sync skipped: ' + (res.supabaseError || 'not configured') + ').';
+    }
+    await refresh();
+  } catch (e) {
+    if ($('websiteSettingsMessage')) {
+      $('websiteSettingsMessage').textContent = 'Failed to save: ' + e.message;
+    }
+  }
+}
+
+if ($('saveWebsiteSettingsButton')) {
+  $('saveWebsiteSettingsButton').addEventListener('click', handleSaveWebsiteSettings);
+}
+if ($('websiteDoctorOnlineToggle')) {
+  $('websiteDoctorOnlineToggle').addEventListener('change', handleSaveWebsiteSettings);
+}
+if ($('syncWebsiteBookingsButton')) {
+  $('syncWebsiteBookingsButton').addEventListener('click', async () => {
+    const btn = $('syncWebsiteBookingsButton');
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = 'Syncing...';
+    try {
+      const res = await window.controlCenter.syncWebsiteBookings();
+      if ($('websiteSettingsMessage')) {
+        $('websiteSettingsMessage').textContent = res.ok
+          ? `Website bookings synced (${res.totalCount || 0} total, ${res.todayCount || 0} today).`
+          : `Sync skipped: ${res.reason || res.error || 'Could not reach Supabase'}`;
+      }
+      await refresh();
+    } catch (e) {
+      if ($('websiteSettingsMessage')) {
+        $('websiteSettingsMessage').textContent = 'Sync failed: ' + e.message;
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
     }
   });
 }
