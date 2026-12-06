@@ -1556,10 +1556,12 @@ host    all             all             172.16.0.0/12           md5
     }
 
     const [pRes, dRes, aRes, uRes, delPRes, delDRes, delARes, invRes] = await Promise.all([
-      this.pgPool.query(`SELECT * FROM public.patients WHERE deleted_at IS NULL ORDER BY updated_at DESC`),
-      this.pgPool.query(`SELECT * FROM public.clinical_documents WHERE deleted_at IS NULL ORDER BY updated_at DESC`),
+      this.pgPool.query(`SELECT *, to_char(record_date, 'YYYY-MM-DD') AS record_date_str FROM public.patients WHERE deleted_at IS NULL ORDER BY updated_at DESC`),
+      this.pgPool.query(`SELECT *, to_char(document_date, 'YYYY-MM-DD') AS document_date_str FROM public.clinical_documents WHERE deleted_at IS NULL ORDER BY updated_at DESC`),
       this.pgPool.query(`
-        SELECT a.*, COALESCE(a.patient_name, p.name) AS resolved_patient_name
+        SELECT a.*,
+               to_char(a.appointment_date, 'YYYY-MM-DD') AS appointment_date_str,
+               COALESCE(a.patient_name, p.name) AS resolved_patient_name
         FROM public.appointments a
         LEFT JOIN public.patients p ON p.id = a.patient_id
         WHERE a.deleted_at IS NULL
@@ -1574,7 +1576,7 @@ host    all             all             172.16.0.0/12           md5
 
     const patients = pRes.rows.map(r => ({
       id: r.id,
-      recordDate: r.record_date,
+      recordDate: r.record_date_str || (r.record_date instanceof Date ? this.manilaDateKey(r.record_date) : r.record_date),
       name: r.name,
       age: r.age,
       sex: r.sex,
@@ -1612,8 +1614,8 @@ host    all             all             172.16.0.0/12           md5
       type: r.document_type,
       documentType: r.document_type,
       title: r.title,
-      visitDate: r.document_date,
-      documentDate: r.document_date,
+      visitDate: r.document_date_str || r.document_date,
+      documentDate: r.document_date_str || r.document_date,
       data: r.data,
       reviewedBy: r.reviewed_by,
       reviewedAt: r.reviewed_at,
@@ -1626,8 +1628,8 @@ host    all             all             172.16.0.0/12           md5
       id: r.id,
       patientId: r.patient_id,
       patientName: r.resolved_patient_name || r.patient_name || r.requester_name || '',
-      appointmentDate: r.appointment_date,
-      appointmentTime: r.appointment_time,
+      appointmentDate: r.appointment_date_str || (r.appointment_date instanceof Date ? this.manilaDateKey(r.appointment_date) : String(r.appointment_date || '').slice(0, 10)),
+      appointmentTime: r.appointment_time ? String(r.appointment_time).slice(0, 5) : '',
       status: r.status,
       reason: r.reason || r.service,
       notes: r.notes,
@@ -2146,34 +2148,115 @@ host    all             all             172.16.0.0/12           md5
   // Website Status, Clinic Announcement & Bookings Monitor
   // ============================================================
 
+  manilaDateKey(now = new Date()) {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Manila',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(now);
+  }
+
   websiteSettingsPath() {
     return path.join(this.dataDirectory, 'website-settings.json');
   }
 
-  getWebsiteSettings() {
-    const defaults = {
-      announcement: '',
-      doctorOnline: Boolean(this.portalServer),
-      availabilityOverrides: {},
-      closures: [],
-      updatedAt: null
+  pruneWebsiteSettings(raw = {}, today = this.manilaDateKey()) {
+    const blockingCategories = new Set(['holiday', 'vacation', 'clinic_closed', 'doctor_out']);
+    const incomingList = Array.isArray(raw.scheduledAnnouncements) ? raw.scheduledAnnouncements : [];
+    const activeAnnouncements = [];
+    let expiredCount = 0;
+
+    for (const item of incomingList) {
+      if (!item || typeof item !== 'object') continue;
+      const startDate = String(item.startDate || '').slice(0, 10);
+      const endDate = String(item.endDate || startDate || '').slice(0, 10);
+      if (endDate && endDate < today) {
+        expiredCount += 1;
+        continue;
+      }
+      const category = ['notice', 'holiday', 'vacation', 'clinic_closed', 'doctor_out'].includes(item.category)
+        ? item.category
+        : 'notice';
+      const blockBooking = typeof item.blockBooking === 'boolean'
+        ? item.blockBooking
+        : blockingCategories.has(category);
+      activeAnnouncements.push({
+        id: String(item.id || `ann-${crypto.randomUUID()}`),
+        category,
+        startDate,
+        endDate,
+        message: String(item.message || '').trim(),
+        blockBooking
+      });
+    }
+
+    activeAnnouncements.sort((a, b) => (a.startDate || '9999-12-31').localeCompare(b.startDate || '9999-12-31'));
+
+    const existingClosures = Array.isArray(raw.closures) ? raw.closures : [];
+    const manualClosures = existingClosures.filter(c => {
+      if (!c || !c.startDate || c.fromAnnouncementId) return false;
+      const cEnd = String(c.endDate || c.startDate).slice(0, 10);
+      return cEnd >= today;
+    });
+    const derivedClosures = activeAnnouncements
+      .filter(a => a.blockBooking && a.startDate)
+      .map(a => ({
+        fromAnnouncementId: a.id,
+        startDate: a.startDate,
+        endDate: a.endDate || a.startDate,
+        reason: a.message || a.category
+      }));
+
+    const summaryText = activeAnnouncements.length
+      ? activeAnnouncements.map(a => a.message).filter(Boolean).join(' · ')
+      : String(raw.announcement || '').trim();
+
+    return {
+      expiredCount,
+      cleaned: {
+        announcement: summaryText,
+        doctorOnline: raw.doctorOnline !== undefined ? Boolean(raw.doctorOnline) : Boolean(this.portalServer),
+        maxSlots: Math.max(1, Math.min(24, Number(raw.maxSlots) || 6)),
+        scheduledAnnouncements: activeAnnouncements,
+        availabilityOverrides: raw.availabilityOverrides && typeof raw.availabilityOverrides === 'object' ? raw.availabilityOverrides : {},
+        closures: [...manualClosures, ...derivedClosures],
+        lastMonitorDate: raw.lastMonitorDate || today,
+        updatedAt: raw.updatedAt || null
+      }
     };
+  }
+
+  getWebsiteSettings() {
+    const today = this.manilaDateKey();
     const p = this.websiteSettingsPath();
-    if (!fs.existsSync(p)) return defaults;
+    if (!fs.existsSync(p)) {
+      return this.pruneWebsiteSettings({}, today).cleaned;
+    }
     try {
-      return { ...defaults, ...JSON.parse(fs.readFileSync(p, 'utf8')) };
+      const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+      const { cleaned, expiredCount } = this.pruneWebsiteSettings(raw, today);
+      if (expiredCount > 0) {
+        fs.mkdirSync(this.dataDirectory, { recursive: true });
+        fs.writeFileSync(p, JSON.stringify(cleaned, null, 2));
+        this.log('Website', `Auto-cleared ${expiredCount} expired clinic announcement${expiredCount === 1 ? '' : 's'}`);
+        this.syncService.publishWebsiteSettingsToSupabase(cleaned).catch(() => {});
+      }
+      return cleaned;
     } catch {
-      return defaults;
+      return this.pruneWebsiteSettings({}, today).cleaned;
     }
   }
 
   async saveWebsiteSettings(patch = {}, { silent = false } = {}) {
+    const today = this.manilaDateKey();
     const prev = this.getWebsiteSettings();
-    const next = {
+    const merged = {
       ...prev,
       ...patch,
       updatedAt: new Date().toISOString()
     };
+    const { cleaned: next, expiredCount } = this.pruneWebsiteSettings(merged, today);
     fs.mkdirSync(this.dataDirectory, { recursive: true });
     fs.writeFileSync(this.websiteSettingsPath(), JSON.stringify(next, null, 2));
 
@@ -2202,7 +2285,11 @@ host    all             all             172.16.0.0/12           md5
     }
 
     if (!silent) {
-      this.log('Website', `Updated clinic announcement & status (${next.doctorOnline ? 'Doctor is In' : 'Doctor is Out'})`);
+      const expiredNote = expiredCount > 0 ? ` (auto-cleared ${expiredCount} expired)` : '';
+      this.log(
+        'Website',
+        `Updated website settings (${next.doctorOnline ? 'Doctor In' : 'Doctor Out'}, maxSlots: ${next.maxSlots}, queue: ${next.scheduledAnnouncements.length})${expiredNote}`
+      );
     }
     return {
       ok: true,
@@ -2213,9 +2300,73 @@ host    all             all             172.16.0.0/12           md5
     };
   }
 
-  async getWebsiteBookingsSummary() {
-    const today = new Date().toISOString().slice(0, 10);
+  async upsertWebsiteAnnouncement(item = {}) {
+    const prev = this.getWebsiteSettings();
+    const list = [...(prev.scheduledAnnouncements || [])];
+    const id = String(item.id || `ann-${crypto.randomUUID()}`);
+    const nextItem = {
+      id,
+      category: item.category || 'notice',
+      startDate: String(item.startDate || '').slice(0, 10),
+      endDate: String(item.endDate || item.startDate || '').slice(0, 10),
+      message: String(item.message || '').trim(),
+      blockBooking: typeof item.blockBooking === 'boolean' ? item.blockBooking : undefined
+    };
+    const idx = list.findIndex(x => x.id === id);
+    const isEdit = idx >= 0;
+    if (isEdit) list[idx] = nextItem;
+    else list.push(nextItem);
+    const res = await this.saveWebsiteSettings({ scheduledAnnouncements: list }, { silent: true });
+    this.log('Website', `${isEdit ? 'Updated' : 'Queued'} announcement (${nextItem.category} ${nextItem.startDate || 'always'}..${nextItem.endDate || 'always'})`);
+    return res;
+  }
+
+  async deleteWebsiteAnnouncement(id) {
+    const prev = this.getWebsiteSettings();
+    const list = (prev.scheduledAnnouncements || []).filter(x => x.id !== id);
+    const res = await this.saveWebsiteSettings({ scheduledAnnouncements: list }, { silent: true });
+    this.log('Website', `Deleted scheduled announcement (${id})`);
+    return res;
+  }
+
+  rotateDailyWebsiteMonitorCache(today = this.manilaDateKey()) {
     const settings = this.getWebsiteSettings();
+    if (settings.lastMonitorDate && settings.lastMonitorDate < today) {
+      if (this.mockMode && Array.isArray(this.mockData.appointments)) {
+        this.mockData.appointments = this.mockData.appointments.filter(a => {
+          const isWeb = a.booking_source === 'website' || a.bookingSource === 'website' || a.created_by === 'website' || a.status === 'Online Booked';
+          if (!isWeb) return true;
+          return String(a.appointment_date || a.appointmentDate || '').slice(0, 10) >= today;
+        });
+      }
+      settings.lastMonitorDate = today;
+      fs.mkdirSync(this.dataDirectory, { recursive: true });
+      fs.writeFileSync(this.websiteSettingsPath(), JSON.stringify(settings, null, 2));
+      this.log('Website Booking', `Auto-cleared previous day monitor cache (date changed to ${today})`);
+    }
+    return settings;
+  }
+
+  async clearWebsiteMonitorCache() {
+    const today = this.manilaDateKey();
+    if (this.mockMode && Array.isArray(this.mockData.appointments)) {
+      this.mockData.appointments = this.mockData.appointments.filter(a => {
+        const isWeb = a.booking_source === 'website' || a.bookingSource === 'website' || a.created_by === 'website' || a.status === 'Online Booked';
+        if (!isWeb) return true;
+        return String(a.appointment_date || a.appointmentDate || '').slice(0, 10) >= today;
+      });
+    }
+    const settings = this.getWebsiteSettings();
+    settings.lastMonitorDate = today;
+    fs.mkdirSync(this.dataDirectory, { recursive: true });
+    fs.writeFileSync(this.websiteSettingsPath(), JSON.stringify(settings, null, 2));
+    this.log('Website Booking', 'Cleared past-date website bookings from Control Center monitor cache');
+    return this.getWebsiteBookingsSummary();
+  }
+
+  async getWebsiteBookingsSummary() {
+    const today = this.manilaDateKey();
+    const settings = this.rotateDailyWebsiteMonitorCache(today);
     const syncCfg = this.syncService.readConfig();
     let rows = [];
 
@@ -2232,13 +2383,15 @@ host    all             all             172.16.0.0/12           md5
           status: a.status || 'Online Booked',
           syncedLocal: true,
           syncedSupabase: Boolean(a.last_synced_at || syncCfg.configured)
-        }));
+        }))
+        .filter(r => !r.date || r.date >= today)
+        .sort((a, b) => a.date.localeCompare(b.date) || a.time.localeCompare(b.time));
     } else if (this.pgPool) {
       try {
         const res = await this.pgPool.query(`
           SELECT a.id,
                  COALESCE(p.name, a.requester_name, a.patient_name, 'Online Patient') AS patient_name,
-                 a.appointment_date::text AS date,
+                 to_char(a.appointment_date, 'YYYY-MM-DD') AS date,
                  coalesce(a.appointment_time::text, '') AS time,
                  coalesce(a.clinic_location, '') AS clinic_location,
                  coalesce(a.service, a.reason, '') AS service,
@@ -2247,10 +2400,11 @@ host    all             all             172.16.0.0/12           md5
           FROM public.appointments a
           LEFT JOIN public.patients p ON p.id = a.patient_id
           WHERE a.deleted_at IS NULL
+            AND a.appointment_date >= $1::date
             AND (a.booking_source = 'website' OR a.created_by = 'website' OR a.status = 'Online Booked')
-          ORDER BY a.appointment_date DESC, a.appointment_time ASC
+          ORDER BY a.appointment_date ASC, a.appointment_time ASC
           LIMIT 100
-        `);
+        `, [today]);
         rows = res.rows.map(r => ({
           id: r.id,
           patientName: r.patient_name,
@@ -2269,6 +2423,7 @@ host    all             all             172.16.0.0/12           md5
     return {
       totalCount: rows.length,
       todayCount,
+      todayDate: today,
       bookings: rows,
       settings,
       supabaseConfigured: Boolean(syncCfg.configured),

@@ -504,6 +504,53 @@ test('Website Monitor publishes doctor availability and syncs Online Booked appo
     assert.equal(syncRes.summary.bookings[0].status, 'Online Booked');
     assert.equal(manager.mockData.patients.some(p => p.id === 'pat-web-1'), true);
     assert.equal(manager.activity.some(a => a.event === 'Website Booking'), true);
+
+    // Scheduled announcements queue, date blocking closures, auto-expiry, and maxSlots
+    const upsertRes = await manager.upsertWebsiteAnnouncement({
+      category: 'holiday',
+      startDate: '2026-12-25',
+      endDate: '2026-12-26',
+      message: 'Christmas Holiday Closure'
+    });
+    assert.equal(upsertRes.settings.scheduledAnnouncements.length, 1);
+    assert.equal(upsertRes.settings.closures.some(c => c.startDate === '2026-12-25' && c.endDate === '2026-12-26'), true);
+
+    // Auto-clear expired past announcements
+    await manager.upsertWebsiteAnnouncement({
+      category: 'vacation',
+      startDate: '2020-01-01',
+      endDate: '2020-01-02',
+      message: 'Expired Notice'
+    });
+    const refreshedSettings = manager.getWebsiteSettings();
+    assert.equal(refreshedSettings.scheduledAnnouncements.some(a => a.message === 'Expired Notice'), false);
+
+    // Update & delete queued announcement
+    const annId = refreshedSettings.scheduledAnnouncements[0].id;
+    const edited = await manager.upsertWebsiteAnnouncement({
+      id: annId,
+      category: 'clinic_closed',
+      startDate: '2026-12-25',
+      endDate: '2026-12-27',
+      message: 'Extended Closure'
+    });
+    assert.equal(edited.settings.scheduledAnnouncements[0].endDate, '2026-12-27');
+    const deletedRes = await manager.deleteWebsiteAnnouncement(annId);
+    assert.equal(deletedRes.settings.scheduledAnnouncements.length, 0);
+
+    // MaxSlots + daily monitor cache clear for past dates
+    const slotSave = await manager.saveWebsiteSettings({ maxSlots: 10 });
+    assert.equal(slotSave.settings.maxSlots, 10);
+    manager.mockData.appointments.push({
+      id: 'appt-past-web',
+      patient_id: 'pat-web-1',
+      appointment_date: '2020-01-01',
+      status: 'Online Booked',
+      booking_source: 'website',
+      created_by: 'website'
+    });
+    const summaryBeforeClear = await manager.getWebsiteBookingsSummary();
+    assert.equal(summaryBeforeClear.bookings.some(b => b.id === 'appt-past-web'), false);
   } finally {
     global.fetch = originalFetch;
     fs.rmSync(dir, { recursive: true, force: true });

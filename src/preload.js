@@ -59,5 +59,8 @@ contextBridge.exposeInMainWorld('controlCenter', {
   // Website Announcement, Doctor Presence & Online Bookings Monitor
   getWebsiteSummary: () => ipcRenderer.invoke('website:getSummary'),
   saveWebsiteSettings: (opts) => ipcRenderer.invoke('website:saveSettings', opts),
-  syncWebsiteBookings: () => ipcRenderer.invoke('website:syncBookings')
+  syncWebsiteBookings: () => ipcRenderer.invoke('website:syncBookings'),
+  upsertWebsiteAnnouncement: (item) => ipcRenderer.invoke('website:upsertAnnouncement', item),
+  deleteWebsiteAnnouncement: (id) => ipcRenderer.invoke('website:deleteAnnouncement', id),
+  clearWebsiteCache: () => ipcRenderer.invoke('website:clearCache')
 });

@@ -346,6 +346,9 @@ ipcMain.handle('database:factoryReset', (_event, confirmationText) => manager.fa
 ipcMain.handle('website:getSummary', () => manager.getWebsiteBookingsSummary());
 ipcMain.handle('website:saveSettings', (_event, opts) => manager.saveWebsiteSettings(opts));
 ipcMain.handle('website:syncBookings', () => manager.syncWebsiteBookingsNow());
+ipcMain.handle('website:upsertAnnouncement', (_event, item) => manager.upsertWebsiteAnnouncement(item));
+ipcMain.handle('website:deleteAnnouncement', (_event, id) => manager.deleteWebsiteAnnouncement(id));
+ipcMain.handle('website:clearCache', () => manager.clearWebsiteMonitorCache());
 
 // Seed data from JSON backup
 ipcMain.handle('database:seed', async (_event, backupFile) => {

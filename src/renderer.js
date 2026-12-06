@@ -523,6 +523,16 @@ if ($('savePortalUserButton')) {
 }
 
 let websiteAnnouncementDirty = false;
+let editingAnnouncementId = null;
+let latestScheduledAnnouncements = [];
+
+const CATEGORY_LABELS = {
+  notice: 'Clinic Notice',
+  holiday: 'Holiday',
+  vacation: 'Vacation',
+  clinic_closed: 'Clinic Closed',
+  doctor_out: 'Doctor Out of Clinic'
+};
 
 function escapeHtmlText(str) {
   return String(str ?? '')
@@ -532,12 +542,84 @@ function escapeHtmlText(str) {
     .replace(/"/g, '&quot;');
 }
 
+function resetAnnouncementEditor() {
+  editingAnnouncementId = null;
+  if ($('annCategorySelect')) $('annCategorySelect').value = 'notice';
+  if ($('annStartDateInput')) $('annStartDateInput').value = '';
+  if ($('annEndDateInput')) $('annEndDateInput').value = '';
+  if ($('annBlockBookingToggle')) $('annBlockBookingToggle').checked = false;
+  if ($('websiteAnnouncementInput')) $('websiteAnnouncementInput').value = '';
+  if ($('saveAnnouncementButton')) $('saveAnnouncementButton').textContent = 'Add to Announcement Queue';
+  if ($('cancelAnnouncementEditButton')) $('cancelAnnouncementEditButton').style.display = 'none';
+  websiteAnnouncementDirty = false;
+}
+
+function renderScheduledAnnouncements(list) {
+  const container = $('scheduledAnnouncementsList');
+  if (!container) return;
+  latestScheduledAnnouncements = Array.isArray(list) ? list : [];
+  if (!latestScheduledAnnouncements.length) {
+    container.innerHTML = '<div class="empty">No scheduled announcements queued.</div>';
+    return;
+  }
+  container.innerHTML = latestScheduledAnnouncements.map(item => {
+    const label = CATEGORY_LABELS[item.category] || 'Clinic Notice';
+    const range = item.startDate
+      ? (item.endDate && item.endDate !== item.startDate ? `${item.startDate} to ${item.endDate}` : item.startDate)
+      : 'Always shown';
+    const blockBadge = item.blockBooking
+      ? '<span class="tag bad" style="font-size:10px;padding:1px 6px">Dates Blocked</span>'
+      : '<span class="tag good" style="font-size:10px;padding:1px 6px">Open</span>';
+    return `
+      <div class="backup-item" style="align-items:flex-start;gap:8px">
+        <div style="flex:1;min-width:0">
+          <div><strong>${escapeHtmlText(label)}</strong> · <small>${escapeHtmlText(range)}</small> ${blockBadge}</div>
+          <div style="font-size:12px;color:#3c4f56;margin-top:2px;word-break:break-word">${escapeHtmlText(item.message || 'Online booking closed for these dates.')}</div>
+        </div>
+        <div style="display:flex;gap:4px">
+          <button class="small" data-edit-ann="${escapeHtmlText(item.id)}">Edit</button>
+          <button class="small" data-delete-ann="${escapeHtmlText(item.id)}">Delete</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  container.querySelectorAll('[data-edit-ann]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const item = latestScheduledAnnouncements.find(x => x.id === btn.dataset.editAnn);
+      if (!item) return;
+      editingAnnouncementId = item.id;
+      if ($('annCategorySelect')) $('annCategorySelect').value = item.category || 'notice';
+      if ($('annStartDateInput')) $('annStartDateInput').value = item.startDate || '';
+      if ($('annEndDateInput')) $('annEndDateInput').value = item.endDate || item.startDate || '';
+      if ($('annBlockBookingToggle')) $('annBlockBookingToggle').checked = Boolean(item.blockBooking);
+      if ($('websiteAnnouncementInput')) $('websiteAnnouncementInput').value = item.message || '';
+      if ($('saveAnnouncementButton')) $('saveAnnouncementButton').textContent = 'Update Announcement';
+      if ($('cancelAnnouncementEditButton')) $('cancelAnnouncementEditButton').style.display = 'inline-block';
+      websiteAnnouncementDirty = true;
+    });
+  });
+
+  container.querySelectorAll('[data-delete-ann]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      try {
+        await window.controlCenter.deleteWebsiteAnnouncement(btn.dataset.deleteAnn);
+        if (editingAnnouncementId === btn.dataset.deleteAnn) resetAnnouncementEditor();
+        if ($('websiteSettingsMessage')) $('websiteSettingsMessage').textContent = 'Removed scheduled announcement.';
+        await refresh();
+      } catch (e) {
+        if ($('websiteSettingsMessage')) $('websiteSettingsMessage').textContent = 'Delete failed: ' + e.message;
+      }
+    });
+  });
+}
+
 function updateWebsiteMonitorUI(website) {
   if (!website) return;
   const settings = website.settings || {};
   const toggle = $('websiteDoctorOnlineToggle');
   const statusTag = $('websiteDoctorStatusTag');
-  const announcementInput = $('websiteAnnouncementInput');
+  const maxSlotsInput = $('websiteMaxSlotsInput');
   const totalEl = $('websiteBookingsTotal');
   const todayEl = $('websiteBookingsToday');
   const syncTag = $('websiteBookingsSyncTag');
@@ -548,13 +630,15 @@ function updateWebsiteMonitorUI(website) {
     setTag(
       statusTag,
       Boolean(settings.doctorOnline),
-      'Doctor is In Today',
-      'The Doctor is Out'
+      'Doctor is In the Clinic Today',
+      'Doctor is Out of the Clinic'
     );
   }
-  if (announcementInput && !websiteAnnouncementDirty && document.activeElement !== announcementInput) {
-    announcementInput.value = settings.announcement || '';
+  if (maxSlotsInput && document.activeElement !== maxSlotsInput) {
+    maxSlotsInput.value = String(settings.maxSlots || 6);
   }
+  renderScheduledAnnouncements(settings.scheduledAnnouncements || []);
+
   if (totalEl) totalEl.textContent = String(website.totalCount || 0);
   if (todayEl) todayEl.textContent = String(website.todayCount || 0);
   if (syncTag) {
@@ -578,8 +662,25 @@ function updateWebsiteMonitorUI(website) {
             <td>${item.syncedSupabase ? 'Supabase' : 'Local'}${item.syncedLocal ? ' + Local DB' : ''}</td>
           </tr>
         `).join('')
-      : '<tr><td colspan="6">No website bookings yet.</td></tr>';
+      : '<tr><td colspan="6">No website bookings for today or upcoming dates.</td></tr>';
   }
+}
+
+if ($('annCategorySelect')) {
+  $('annCategorySelect').addEventListener('change', () => {
+    const val = $('annCategorySelect').value;
+    if ($('annBlockBookingToggle')) {
+      $('annBlockBookingToggle').checked = ['holiday', 'vacation', 'clinic_closed', 'doctor_out'].includes(val);
+    }
+  });
+}
+
+if ($('annStartDateInput')) {
+  $('annStartDateInput').addEventListener('change', () => {
+    if ($('annEndDateInput') && (!$('annEndDateInput').value || $('annEndDateInput').value < $('annStartDateInput').value)) {
+      $('annEndDateInput').value = $('annStartDateInput').value;
+    }
+  });
 }
 
 if ($('websiteAnnouncementInput')) {
@@ -590,16 +691,15 @@ if ($('websiteAnnouncementInput')) {
 
 async function handleSaveWebsiteSettings() {
   const doctorOnline = Boolean($('websiteDoctorOnlineToggle') && $('websiteDoctorOnlineToggle').checked);
-  const announcement = $('websiteAnnouncementInput') ? $('websiteAnnouncementInput').value : '';
+  const maxSlots = Math.max(1, Math.min(24, Number($('websiteMaxSlotsInput') && $('websiteMaxSlotsInput').value) || 6));
   if ($('websiteSettingsMessage')) {
-    $('websiteSettingsMessage').textContent = 'Saving and publishing website updates...';
+    $('websiteSettingsMessage').textContent = 'Saving and publishing status & max slots...';
   }
   try {
-    const res = await window.controlCenter.saveWebsiteSettings({ doctorOnline, announcement });
-    websiteAnnouncementDirty = false;
+    const res = await window.controlCenter.saveWebsiteSettings({ doctorOnline, maxSlots });
     if ($('websiteSettingsMessage')) {
       $('websiteSettingsMessage').textContent = res.supabaseSynced
-        ? 'Published to Local DB and Supabase.'
+        ? `Published (Max slots: ${maxSlots}).`
         : 'Saved locally (Supabase sync skipped: ' + (res.supabaseError || 'not configured') + ').';
     }
     await refresh();
@@ -610,11 +710,68 @@ async function handleSaveWebsiteSettings() {
   }
 }
 
+if ($('saveAnnouncementButton')) {
+  $('saveAnnouncementButton').addEventListener('click', async () => {
+    const category = $('annCategorySelect') ? $('annCategorySelect').value : 'notice';
+    const startDate = $('annStartDateInput') ? $('annStartDateInput').value : '';
+    const endDate = ($('annEndDateInput') && $('annEndDateInput').value) || startDate;
+    const blockBooking = Boolean($('annBlockBookingToggle') && $('annBlockBookingToggle').checked);
+    const message = $('websiteAnnouncementInput') ? $('websiteAnnouncementInput').value.trim() : '';
+
+    if (blockBooking && !startDate) {
+      if ($('websiteSettingsMessage')) $('websiteSettingsMessage').textContent = 'Select Start Date when blocking booking dates.';
+      return;
+    }
+    if (!message && !blockBooking) {
+      if ($('websiteSettingsMessage')) $('websiteSettingsMessage').textContent = 'Enter an announcement message.';
+      return;
+    }
+    if (startDate && endDate && endDate < startDate) {
+      if ($('websiteSettingsMessage')) $('websiteSettingsMessage').textContent = 'End Date cannot be earlier than Start Date.';
+      return;
+    }
+    try {
+      const res = await window.controlCenter.upsertWebsiteAnnouncement({
+        id: editingAnnouncementId || undefined,
+        category,
+        startDate,
+        endDate,
+        blockBooking,
+        message
+      });
+      resetAnnouncementEditor();
+      if ($('websiteSettingsMessage')) {
+        $('websiteSettingsMessage').textContent = res.supabaseSynced
+          ? 'Announcement queued & published to website.'
+          : 'Announcement queued locally.';
+      }
+      await refresh();
+    } catch (e) {
+      if ($('websiteSettingsMessage')) $('websiteSettingsMessage').textContent = 'Save failed: ' + e.message;
+    }
+  });
+}
+
+if ($('cancelAnnouncementEditButton')) {
+  $('cancelAnnouncementEditButton').addEventListener('click', resetAnnouncementEditor);
+}
+
 if ($('saveWebsiteSettingsButton')) {
   $('saveWebsiteSettingsButton').addEventListener('click', handleSaveWebsiteSettings);
 }
 if ($('websiteDoctorOnlineToggle')) {
   $('websiteDoctorOnlineToggle').addEventListener('change', handleSaveWebsiteSettings);
+}
+if ($('clearWebsiteCacheButton')) {
+  $('clearWebsiteCacheButton').addEventListener('click', async () => {
+    try {
+      await window.controlCenter.clearWebsiteCache();
+      if ($('websiteSettingsMessage')) $('websiteSettingsMessage').textContent = 'Cleared past-date monitor cache.';
+      await refresh();
+    } catch (e) {
+      if ($('websiteSettingsMessage')) $('websiteSettingsMessage').textContent = 'Clear failed: ' + e.message;
+    }
+  });
 }
 if ($('syncWebsiteBookingsButton')) {
   $('syncWebsiteBookingsButton').addEventListener('click', async () => {
