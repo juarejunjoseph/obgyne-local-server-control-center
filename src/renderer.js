@@ -219,14 +219,22 @@ $('importSqlButton').addEventListener('click', async () => {
     const picked = await window.controlCenter.pickAndPreviewImport();
     if (!picked || picked.canceled) return;
     const p = picked.preview;
+    const subtitle = p.isLegacyClinicRecords
+      ? `Detected 0.3.2-test backup format (${(p.legacySourceTables || ['clinic_records']).join(', ')}). Confirm Import will safely ADD only new/missing records while keeping your existing local patients.`
+      : `Comparing ${p.fileName} against your current local PostgreSQL database before restoring.`;
     showDiffPreviewModal({
       title: `Preview Import: ${p.fileName}`,
-      subtitle: `Comparing ${p.fileName} against your current local PostgreSQL database before restoring.`,
+      subtitle,
       confirmLabel: `Confirm Import (+${p.totalToInsert} new)`,
       preview: p,
       onConfirm: async () => {
-        await window.controlCenter.restoreBackup(p.filePath);
-        $('backupMessage').textContent = `Imported ${p.fileName} (+${p.totalToInsert} new record(s)).`;
+        if (p.isLegacyClinicRecords) {
+          const res = await window.controlCenter.importLegacyBackup(p.filePath);
+          $('backupMessage').textContent = `Imported 0.3.2-test backup "${p.fileName}": +${res.insertedPatients} patients, +${res.insertedCharts} charts, +${res.insertedAppointments} appointments.`;
+        } else {
+          await window.controlCenter.restoreBackup(p.filePath);
+          $('backupMessage').textContent = `Imported ${p.fileName} (+${p.totalToInsert} new record(s)).`;
+        }
         refresh();
       }
     });

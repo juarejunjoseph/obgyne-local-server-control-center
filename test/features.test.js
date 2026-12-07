@@ -556,3 +556,43 @@ test('Website Monitor publishes doctor availability and syncs Online Booked appo
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Legacy 0.3.2-test clinic_records / obgyne_backup_records dump preview and additive import preserve existing patients', async () => {
+  const { manager, dir } = makeTempManager();
+  try {
+    manager.mockData.patients.push({ id: 'PAT-EXIST-1', name: 'Existing Local Patient' });
+
+    const sqlFile = path.join(dir, 'legacy-032.sql');
+    fs.writeFileSync(sqlFile, [
+      'COPY public.clinic_records (record_type, record_id, patient_id, data, revision, deleted_at) FROM stdin;',
+      'patient\tPAT-EXIST-1\tPAT-EXIST-1\t{"id":"PAT-EXIST-1","name":"Existing Local Patient"}\t1\t\\N',
+      'patient\tPAT-TEST-1\tPAT-TEST-1\t{"id":"PAT-TEST-1","name":"Test Patient One","age":28,"contact":"09170000001","recordDate":"2026-12-07"}\t2\t\\N',
+      'patient\tPAT-TEST-2\tPAT-TEST-2\t{"id":"PAT-TEST-2","name":"Test Patient Two","age":30,"contact":"09170000002","recordDate":"2026-12-07"}\t3\t\\N',
+      'patient\tPAT-TEST-3\tPAT-TEST-3\t{"id":"PAT-TEST-3","name":"Test Patient Three","age":32,"contact":"09170000003","recordDate":"2026-12-07"}\t4\t\\N',
+      'chart\tCHT-TEST-1\tPAT-TEST-1\t{"id":"CHT-TEST-1","patientId":"PAT-TEST-1","visitId":"VST-TEST-1","type":"initialVisit","visitDate":"2026-12-07","data":{"complaint":"Checkup\\\\nLine2"}}\t5\t\\N',
+      'appointment\tAPT-TEST-1\tPAT-TEST-1\t{"id":"APT-TEST-1","patientId":"PAT-TEST-1","appointmentDate":"2026-12-08","status":"Scheduled"}\t6\t\\N',
+      'patient\tPAT-DEL-1\tPAT-DEL-1\t{"id":"PAT-DEL-1","name":"Deleted Old Patient"}\t7\t2026-12-01 00:00:00+00',
+      '\\.'
+    ].join('\n'));
+
+    const preview = await manager.previewDumpOrSqlDiff(sqlFile);
+    assert.equal(preview.isLegacyClinicRecords, true);
+    const patRow = preview.tables.find(t => t.table === 'patients');
+    assert.equal(patRow.localCount, 1);
+    assert.equal(patRow.incomingCount, 4);
+    assert.equal(patRow.newCount, 3);
+    assert.equal(patRow.existingCount, 1);
+    assert.deepEqual(preview.sampleNewPatients, ['Test Patient One', 'Test Patient Two', 'Test Patient Three']);
+
+    const imported = await manager.importLegacyClinicBackup(sqlFile);
+    assert.equal(imported.ok, true);
+    assert.equal(imported.insertedPatients, 3);
+    assert.equal(imported.insertedVisits, 1);
+    assert.equal(imported.insertedCharts, 1);
+    assert.equal(imported.insertedAppointments, 1);
+    assert.equal(manager.mockData.patients.length, 4);
+    assert.equal(manager.mockData.clinical_documents[0].data.complaint, 'Checkup\nLine2');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

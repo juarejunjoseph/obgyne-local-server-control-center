@@ -305,6 +305,7 @@ ipcMain.handle('backup:pickAndPreview', async () => {
   const preview = await manager.previewDumpOrSqlDiff(filePaths[0]);
   return { canceled: false, preview };
 });
+ipcMain.handle('backup:importLegacy', (_event, filePath) => manager.importLegacyClinicBackup(filePath));
 ipcMain.handle('backup:list', async () => {
   const folder = path.join(app.getPath('userData'), 'backups');
   if (!fs.existsSync(folder)) return [];

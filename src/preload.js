@@ -30,6 +30,7 @@ contextBridge.exposeInMainWorld('controlCenter', {
   exportSql: () => ipcRenderer.invoke('backup:exportSql'),
   importSql: () => ipcRenderer.invoke('backup:importSql'),
   pickAndPreviewImport: () => ipcRenderer.invoke('backup:pickAndPreview'),
+  importLegacyBackup: (filePath) => ipcRenderer.invoke('backup:importLegacy', filePath),
   showBackupFolder: () => ipcRenderer.invoke('backup:showFolder'),
   restoreBackup: (file) => ipcRenderer.invoke('backup:restore', file),
   listBackups: () => ipcRenderer.invoke('backup:list'),

@@ -11,6 +11,7 @@ const { WsBroadcaster } = require('./ws-broadcaster');
 const { DbStudioService } = require('./db-studio-service');
 const { SyncService } = require('./sync-service');
 const { PortalUpdater } = require('./portal-updater');
+const { extractLegacyClinicDataFromSql } = require('./legacy-dump-importer');
 
 function classifyDeviceLabel(userAgent = '') {
   const ua = String(userAgent || '');
@@ -276,8 +277,10 @@ class ServerManager {
         } catch {}
       }
       candidates.push(path.join('C:\\Program Files\\pgAdmin 4\\runtime', exeName));
+      candidates.push(path.join('C:\\Program Files\\OB-Gyne Server Control Center Local Test\\resources\\postgres\\bin', exeName));
       if (process.env.LOCALAPPDATA) {
         candidates.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'pgAdmin 4', 'runtime', exeName));
+        candidates.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'OB-Gyne Server Control Center Local Test', 'resources', 'postgres', 'bin', exeName));
       }
     } else {
       candidates.push(
@@ -951,30 +954,47 @@ host    all             all             172.16.0.0/12           md5
     return tables;
   }
 
-  async previewDumpOrSqlDiff(backupFile) {
+  async extractSqlTextFromFile(backupFile) {
     if (!fs.existsSync(backupFile)) throw new Error('Backup file not found');
-
-    let sqlText = '';
-    if (this.isPgCustomDump(backupFile)) {
-      const pgRestorePath = this.findPostgresBinary('pg_restore');
-      if (pgRestorePath) {
-        sqlText = await new Promise((resolve, reject) => {
-          const proc = spawn(pgRestorePath, ['-f', '-', '--no-owner', '--no-privileges', backupFile], { stdio: ['ignore', 'pipe', 'pipe'] });
-          let out = '';
-          let err = '';
-          proc.stdout.on('data', d => { out += d.toString(); });
-          proc.stderr.on('data', d => { err += d.toString(); });
-          proc.on('close', code => {
-            if (code === 0 || out.length > 0) resolve(out);
-            else reject(new Error(err || 'Unable to inspect .dump file'));
-          });
+    if (!this.isPgCustomDump(backupFile)) {
+      return fs.readFileSync(backupFile, 'utf8');
+    }
+    const pgRestorePath = this.findPostgresBinary('pg_restore');
+    if (!pgRestorePath) {
+      throw new Error('pg_restore not found. Install PostgreSQL or ensure pg_restore.exe is available to read .dump files.');
+    }
+    const tmpSql = path.join(os.tmpdir(), `obgyne-inspect-${Date.now()}-${process.pid}.sql`);
+    try {
+      await new Promise((resolve, reject) => {
+        const proc = spawn(pgRestorePath, ['--no-owner', '--no-privileges', '-f', tmpSql, backupFile], { stdio: ['ignore', 'pipe', 'pipe'] });
+        let err = '';
+        proc.stderr.on('data', d => { err += d.toString(); });
+        proc.on('close', code => {
+          if ((code === 0 || fs.existsSync(tmpSql)) && fs.statSync(tmpSql).size > 0) resolve();
+          else reject(new Error(err || 'Unable to inspect .dump file'));
         });
-      }
-    } else {
-      sqlText = fs.readFileSync(backupFile, 'utf8');
+      });
+      return fs.readFileSync(tmpSql, 'utf8');
+    } finally {
+      try { fs.rmSync(tmpSql, { force: true }); } catch {}
+    }
+  }
+
+  async previewDumpOrSqlDiff(backupFile) {
+    const sqlText = await this.extractSqlTextFromFile(backupFile);
+    let parsed = this.parseSqlPreview(sqlText);
+    const standardRowCount = ['patients', 'visits', 'clinical_documents', 'appointments']
+      .reduce((sum, t) => sum + (parsed[t]?.count || 0), 0);
+
+    const legacy = extractLegacyClinicDataFromSql(sqlText);
+    let isLegacyClinicRecords = false;
+    let legacySourceTables = [];
+    if (legacy && standardRowCount === 0) {
+      parsed = legacy.parsedMap;
+      isLegacyClinicRecords = true;
+      legacySourceTables = legacy.sourceTables;
     }
 
-    const parsed = this.parseSqlPreview(sqlText);
     const targetTables = ['patients', 'visits', 'clinical_documents', 'appointments', 'clinic_users'];
     const tablesSummary = [];
     const sampleNewPatients = [];
@@ -991,10 +1011,16 @@ host    all             all             172.16.0.0/12           md5
         localIds = new Set(rows.map(r => String(r.id)));
       } else if (this.pgPool) {
         try {
-          const res = await this.pgPool.query(`SELECT id::text AS id FROM public."${table}"`);
+          const res = await this.pgPool.query(`SELECT id::text AS id FROM public."${table}" WHERE deleted_at IS NULL`);
           localCount = res.rows.length;
           localIds = new Set(res.rows.map(r => String(r.id)));
-        } catch {}
+        } catch {
+          try {
+            const res = await this.pgPool.query(`SELECT id::text AS id FROM public."${table}"`);
+            localCount = res.rows.length;
+            localIds = new Set(res.rows.map(r => String(r.id)));
+          } catch {}
+        }
       }
 
       let newCount = 0;
@@ -1005,7 +1031,7 @@ host    all             all             172.16.0.0/12           md5
             existingCount += 1;
           } else {
             newCount += 1;
-            if (table === 'patients' && sampleNewPatients.length < 5) {
+            if (table === 'patients' && sampleNewPatients.length < 10) {
               sampleNewPatients.push(info.sampleNames.get(id) || id);
             }
           }
@@ -1030,9 +1056,131 @@ host    all             all             172.16.0.0/12           md5
       filePath: backupFile,
       fileName: path.basename(backupFile),
       isCustomDump: this.isPgCustomDump(backupFile),
+      isLegacyClinicRecords,
+      legacySourceTables,
       tables: tablesSummary,
       totalToInsert,
       sampleNewPatients
+    };
+  }
+
+  async importLegacyClinicBackup(backupFile, { onlyNew = true } = {}) {
+    const sqlText = await this.extractSqlTextFromFile(backupFile);
+    const legacy = extractLegacyClinicDataFromSql(sqlText);
+    if (!legacy) {
+      throw new Error('This file does not contain 0.3.2-test (clinic_records / obgyne_backup_records) data.');
+    }
+
+    if (!this.mockMode && this.pgPool) {
+      await this.ensureCoreClinicSchema();
+      await this.createBackup().catch(() => null);
+    }
+
+    const getExistingIds = async (table) => {
+      if (this.mockMode) {
+        return new Set((this.mockData[table] || []).filter(r => !r.deleted_at).map(r => String(r.id)));
+      }
+      if (!this.pgPool) return new Set();
+      try {
+        const res = await this.pgPool.query(`SELECT id::text AS id FROM public."${table}"`);
+        return new Set(res.rows.map(r => String(r.id)));
+      } catch {
+        return new Set();
+      }
+    };
+
+    const existingPatients = await getExistingIds('patients');
+    const existingVisits = await getExistingIds('visits');
+    const existingCharts = await getExistingIds('clinical_documents');
+    const existingAppts = await getExistingIds('appointments');
+    const existingInventory = await getExistingIds('inventory_records');
+    const existingUsers = await getExistingIds('clinic_users');
+
+    let insertedPatients = 0;
+    let insertedVisits = 0;
+    let insertedCharts = 0;
+    let insertedAppointments = 0;
+    let insertedInventory = 0;
+    let insertedUsers = 0;
+
+    for (const [id, p] of legacy.patients.entries()) {
+      if (onlyNew && existingPatients.has(String(id))) continue;
+      await this.applyPortalSyncRecord({ type: 'patient', action: 'save', data: p });
+      existingPatients.add(String(id));
+      insertedPatients += 1;
+    }
+
+    for (const [id, v] of legacy.visits.entries()) {
+      if (onlyNew && existingVisits.has(String(id))) continue;
+      if (this.mockMode) {
+        this.mockData.visits.push(v);
+      } else if (this.pgPool) {
+        if (v.patient_id && !existingPatients.has(String(v.patient_id))) {
+          await this.pgPool.query(
+            `INSERT INTO public.patients (id, name, created_at, updated_at) VALUES ($1, $2, NOW(), NOW()) ON CONFLICT (id) DO NOTHING`,
+            [v.patient_id, 'Patient']
+          );
+          existingPatients.add(String(v.patient_id));
+        }
+        await this.pgPool.query(
+          `INSERT INTO public.visits (id, patient_id, visit_type, visit_date, patient_snapshot, follow_up_id, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           ON CONFLICT (id) DO NOTHING`,
+          [v.id, v.patient_id, v.visit_type, v.visit_date, JSON.stringify(v.patient_snapshot || {}), v.follow_up_id, v.created_at, v.updated_at]
+        );
+      }
+      existingVisits.add(String(id));
+      insertedVisits += 1;
+    }
+
+    for (const [id, chart] of legacy.clinical_documents.entries()) {
+      if (onlyNew && existingCharts.has(String(id))) continue;
+      await this.applyPortalSyncRecord({ type: 'chart', action: 'save', data: chart });
+      existingCharts.add(String(id));
+      insertedCharts += 1;
+    }
+
+    for (const [id, appt] of legacy.appointments.entries()) {
+      if (onlyNew && existingAppts.has(String(id))) continue;
+      const normalizedAppt = {
+        ...appt,
+        reason: appt.reason || appt.type || null,
+        notes: appt.notes || appt.remarks || null
+      };
+      await this.applyPortalSyncRecord({ type: 'appointment', action: 'save', data: normalizedAppt });
+      existingAppts.add(String(id));
+      insertedAppointments += 1;
+    }
+
+    for (const [key, inv] of legacy.inventory_records.entries()) {
+      if (onlyNew && existingInventory.has(String(key))) continue;
+      await this.applyPortalSyncRecord({ type: 'inventory_record', action: 'save', data: inv });
+      existingInventory.add(String(key));
+      insertedInventory += 1;
+    }
+
+    for (const [id, u] of legacy.clinic_users.entries()) {
+      if (existingUsers.has(String(id))) continue;
+      await this.savePortalUser(u).catch(() => null);
+      existingUsers.add(String(id));
+      insertedUsers += 1;
+    }
+
+    const totalInserted = insertedPatients + insertedVisits + insertedCharts + insertedAppointments + insertedInventory + insertedUsers;
+    this.log(
+      'Legacy Import',
+      `Imported 0.3.2-test backup (${path.basename(backupFile)}): +${insertedPatients} patients, +${insertedCharts} charts, +${insertedAppointments} appointments, +${insertedInventory} inventory`
+    );
+    this.broadcastDbChange({ table: 'all', action: 'legacy_import', timestamp: new Date().toISOString() });
+    return {
+      ok: true,
+      insertedPatients,
+      insertedVisits,
+      insertedCharts,
+      insertedAppointments,
+      insertedInventory,
+      insertedUsers,
+      totalInserted
     };
   }
 
@@ -1057,6 +1205,15 @@ host    all             all             172.16.0.0/12           md5
     }
 
     if (!fs.existsSync(backupFile)) throw new Error('Backup file not found');
+
+    // Never run destructive pg_restore --clean on 0.3.2-test (clinic_records / obgyne_backup_records) dumps;
+    // safely merge missing records into the relational tables instead.
+    try {
+      const preview = await this.previewDumpOrSqlDiff(backupFile);
+      if (preview && preview.isLegacyClinicRecords) {
+        return await this.importLegacyClinicBackup(backupFile);
+      }
+    } catch {}
 
     const pgCfg = this.getPgConfig();
 
