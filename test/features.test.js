@@ -596,3 +596,90 @@ test('Legacy 0.3.2-test clinic_records / obgyne_backup_records dump preview and 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('syncIncremental strips local-only columns, formats Manila dates, recovers from PGRST204, and loops batches >200', async () => {
+  const { manager, dir } = makeTempManager();
+  const originalFetch = global.fetch;
+  const uploads = [];
+
+  try {
+    await manager.configureSync('https://demo.supabase.co', 'secret-token', false, '14:00');
+
+    // Populate 220 patients + 210 clinical_documents with local-only fields and pg-style Date object
+    for (let i = 1; i <= 220; i += 1) {
+      manager.mockData.patients.push({
+        id: `p-${i}`,
+        name: `Synthetic Patient ${i}`,
+        record_date: new Date('2026-12-07T16:00:00.000Z'), // 2026-12-08 in Manila UTC+8
+        last_visit_date: '2026-12-08',
+        last_synced_at: null,
+        updated_at: '2026-12-08T05:00:00.000Z'
+      });
+    }
+    manager.mockData.appointments.push({
+      id: 'apt-1',
+      patient_id: 'p-1',
+      patient_name: 'Synthetic Patient 1',
+      queue_number: 1,
+      appointment_date: '2026-12-08',
+      booking_source: 'clinic',
+      last_synced_at: null,
+      updated_at: '2026-12-08T05:00:00.000Z'
+    });
+    for (let i = 1; i <= 210; i += 1) {
+      manager.mockData.clinical_documents.push({
+        id: `doc-${i}`,
+        patient_id: `p-${(i % 220) + 1}`,
+        document_type: 'Prescription',
+        last_synced_at: null,
+        updated_at: '2026-12-08T05:00:00.000Z'
+      });
+    }
+
+    let simulatedApptMissingCol = false;
+    global.fetch = async (url, options = {}) => {
+      const urlStr = String(url);
+      const body = JSON.parse(options.body || '[]');
+      if (urlStr.includes('/rest/v1/appointments') && !simulatedApptMissingCol && body[0] && 'booking_source' in body[0]) {
+        simulatedApptMissingCol = true;
+        return {
+          ok: false,
+          status: 400,
+          text: async () => JSON.stringify({ code: 'PGRST204', message: "Could not find the 'booking_source' column of 'appointments' in the schema cache" })
+        };
+      }
+      uploads.push({ table: urlStr.split('/rest/v1/')[1], count: body.length, sample: body[0] });
+      return { ok: true, status: 201, text: async () => '' };
+    };
+
+    const res = await manager.syncAppointments();
+    assert.equal(res.ok, true);
+    assert.equal(res.synced, 431);
+    assert.equal(res.perTable.patients, 220);
+    assert.equal(res.perTable.appointments, 1);
+    assert.equal(res.perTable.clinical_documents, 210);
+
+    // Verify all 220 patients uploaded BEFORE clinical_documents, across 2 batches (200 + 20)
+    assert.equal(uploads[0].table, 'patients');
+    assert.equal(uploads[0].count, 200);
+    assert.equal(uploads[1].table, 'patients');
+    assert.equal(uploads[1].count, 20);
+    assert.equal('last_synced_at' in uploads[0].sample, false);
+    assert.equal('last_visit_date' in uploads[0].sample, false);
+    assert.equal(uploads[0].sample.record_date, '2026-12-08');
+
+    // Appointments stripped local-only fields and recovered from PGRST204 on booking_source
+    const apptUpload = uploads.find(u => u.table === 'appointments');
+    assert.ok(apptUpload);
+    assert.equal('patient_name' in apptUpload.sample, false);
+    assert.equal('queue_number' in apptUpload.sample, false);
+    assert.equal('booking_source' in apptUpload.sample, false);
+
+    // Every pending record is now marked synced locally
+    const statusAfter = await manager.syncService.getStatus();
+    assert.equal(statusAfter.pending, 0);
+  } finally {
+    global.fetch = originalFetch;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

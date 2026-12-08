@@ -2,9 +2,101 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const SYNC_TABLES = ['patients', 'appointments', 'visits', 'clinical_documents'];
+// Strict parent-before-child foreign key order
+const SYNC_TABLES = ['patients', 'visits', 'appointments', 'clinical_documents'];
 // Foreign-key safe order for full restore / cloud pull
 const CLOUD_RESTORE_TABLES = ['clinic_users', 'patients', 'visits', 'appointments', 'clinical_documents', 'medications'];
+
+// Columns present in Supabase schema (excluding local-only columns like last_synced_at, last_visit_date, patient_name, queue_number)
+const SUPABASE_TABLE_COLUMNS = {
+  patients: new Set([
+    'id', 'record_date', 'name', 'age', 'sex', 'civil_status', 'contact', 'patient_status',
+    'referred_by', 'address', 'weight', 'bp', 'bmi', 'occupation', 'chief_complaint', 'hpi',
+    'pmh', 'obgyn', 'ob_score', 'family_history', 'personal_social', 'obgyn_history',
+    'family_social', 'physical_exam', 'diagnosis', 'plan', 'created_at', 'updated_at',
+    'deleted_at', 'row_version'
+  ]),
+  visits: new Set([
+    'id', 'patient_id', 'visit_type', 'visit_date', 'patient_snapshot', 'follow_up_id',
+    'status', 'created_by', 'created_at', 'updated_at', 'deleted_at', 'row_version'
+  ]),
+  appointments: new Set([
+    'id', 'patient_id', 'appointment_date', 'appointment_time', 'status', 'reason', 'notes',
+    'created_by', 'created_at', 'updated_at', 'deleted_at', 'row_version',
+    'requester_name', 'requester_age', 'requester_sex', 'requester_civil_status',
+    'requester_phone', 'requester_email', 'requester_address', 'requester_referred_by',
+    'clinic_location', 'service', 'booking_source', 'reviewed_by', 'reviewed_at'
+  ]),
+  clinical_documents: new Set([
+    'id', 'patient_id', 'visit_id', 'follow_up_id', 'document_type', 'title',
+    'document_date', 'data', 'reviewed_by', 'reviewed_at', 'created_by',
+    'created_at', 'updated_at', 'deleted_at', 'row_version'
+  ])
+};
+
+const DATE_ONLY_COLUMNS = new Set(['record_date', 'visit_date', 'document_date', 'appointment_date']);
+const JSON_ARRAY_DEFAULTS = new Set(['pmh']);
+const JSON_OBJECT_DEFAULTS = new Set(['obgyn', 'ob_score', 'family_history', 'personal_social', 'patient_snapshot', 'data']);
+
+function formatDateColumnForSupabase(val) {
+  if (val === null || val === undefined || val === '') return null;
+  if (val instanceof Date) {
+    if (Number.isNaN(val.getTime())) return null;
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Manila',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(val);
+  }
+  const s = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
+    const parsed = new Date(s);
+    if (!Number.isNaN(parsed.getTime())) {
+      return new Intl.DateTimeFormat('en-CA', {
+        timeZone: 'Asia/Manila',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+      }).format(parsed);
+    }
+    return s.slice(0, 10);
+  }
+  return s.slice(0, 10);
+}
+
+function sanitizeRowForSupabase(table, row, nowFallback = new Date().toISOString()) {
+  const allowed = SUPABASE_TABLE_COLUMNS[table];
+  const out = {};
+  for (const [k, rawVal] of Object.entries(row || {})) {
+    if (allowed && !allowed.has(k)) continue;
+    if (rawVal === undefined) continue;
+    if (DATE_ONLY_COLUMNS.has(k)) {
+      out[k] = formatDateColumnForSupabase(rawVal);
+    } else if (rawVal instanceof Date) {
+      out[k] = Number.isNaN(rawVal.getTime()) ? null : rawVal.toISOString();
+    } else {
+      out[k] = rawVal;
+    }
+  }
+  if (!out.created_at) out.created_at = nowFallback;
+  if (!out.updated_at) out.updated_at = nowFallback;
+  if (table === 'patients') {
+    for (const col of JSON_ARRAY_DEFAULTS) {
+      if (out[col] === null || out[col] === undefined) out[col] = [];
+    }
+    for (const col of ['obgyn', 'ob_score', 'family_history', 'personal_social']) {
+      if (out[col] === null || out[col] === undefined) out[col] = {};
+    }
+  } else if (table === 'visits') {
+    if (out.patient_snapshot === null || out.patient_snapshot === undefined) out.patient_snapshot = {};
+  } else if (table === 'clinical_documents') {
+    if (out.data === null || out.data === undefined) out.data = {};
+    if (out.title === null || out.title === undefined) out.title = '';
+  }
+  return out;
+}
 
 class SyncService {
   constructor({ dataDirectory, getPgPool, getMockState, createBackupFn, onDbChange, onLog } = {}) {
@@ -95,9 +187,12 @@ class SyncService {
     if (this.isMock()) {
       const data = this.getMockData();
       for (const table of SYNC_TABLES) {
-        const rows = data[table] || [];
-        const pending = rows.filter(r => !r.deleted_at && (!r.last_synced_at || (r.updated_at && Date.parse(r.updated_at) > Date.parse(r.last_synced_at)))).length;
-        byTable[table] = pending;
+      const rows = data[table] || [];
+      const pending = rows.filter(r =>
+        (!r.deleted_at || (r.last_synced_at && r.updated_at && Date.parse(r.updated_at) > Date.parse(r.last_synced_at))) &&
+        (!r.last_synced_at || (r.updated_at && Date.parse(r.updated_at) > Date.parse(r.last_synced_at)))
+      ).length;
+      byTable[table] = pending;
         totalPending += pending;
       }
       totalConflicts = (data.sync_conflicts || []).filter(c => !c.resolved).length;
@@ -109,11 +204,13 @@ class SyncService {
 
     for (const table of SYNC_TABLES) {
       try {
-        const res = await pool.query(`
+      const res = await pool.query(`
           SELECT count(*)::int AS count
           FROM public."${table}"
-          WHERE deleted_at IS NULL
-            AND (last_synced_at IS NULL OR updated_at > last_synced_at)
+          WHERE (
+            (deleted_at IS NULL AND (last_synced_at IS NULL OR updated_at > last_synced_at))
+            OR (deleted_at IS NOT NULL AND last_synced_at IS NOT NULL AND updated_at > last_synced_at)
+          )
         `);
         const count = res.rows[0]?.count || 0;
         byTable[table] = count;
@@ -145,21 +242,33 @@ class SyncService {
     };
   }
 
-  async fetchModifiedLocalRows(table) {
+  async fetchModifiedLocalRows(table, excludeIds = new Set()) {
     if (this.isMock()) {
       const rows = this.getMockData()[table] || [];
-      return rows.filter(r => !r.deleted_at && (!r.last_synced_at || (r.updated_at && Date.parse(r.updated_at) > Date.parse(r.last_synced_at))));
+      return rows
+        .filter(r =>
+          !excludeIds.has(String(r.id)) &&
+          (
+            (!r.deleted_at && (!r.last_synced_at || (r.updated_at && Date.parse(r.updated_at) > Date.parse(r.last_synced_at)))) ||
+            (r.deleted_at && r.last_synced_at && r.updated_at && Date.parse(r.updated_at) > Date.parse(r.last_synced_at))
+          )
+        )
+        .slice(0, 200);
     }
     const pool = this.getPgPool();
     if (!pool) return [];
+    const excluded = [...excludeIds].map(String);
     const res = await pool.query(`
       SELECT *
       FROM public."${table}"
-      WHERE deleted_at IS NULL
-        AND (last_synced_at IS NULL OR updated_at > last_synced_at)
-      ORDER BY updated_at ASC NULLS FIRST
+      WHERE (
+        (deleted_at IS NULL AND (last_synced_at IS NULL OR updated_at > last_synced_at))
+        OR (deleted_at IS NOT NULL AND last_synced_at IS NOT NULL AND updated_at > last_synced_at)
+      )
+        AND NOT (id::text = ANY($1::text[]))
+      ORDER BY updated_at ASC NULLS FIRST, id ASC
       LIMIT 200
-    `);
+    `, [excluded]);
     return res.rows;
   }
 
@@ -202,16 +311,39 @@ class SyncService {
       headers.Authorization = `Bearer ${cfg.token}`;
     }
 
-    const res = await fetch(url, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(rows)
-    });
-    if (!res.ok) {
+    let payloadRows = rows.map(r => sanitizeRowForSupabase(table, r));
+    const stripped = [];
+
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payloadRows)
+      });
+      if (res.ok) {
+        return { uploaded: payloadRows.length, skippedHttp: false, strippedColumns: stripped };
+      }
+
       const txt = await res.text().catch(() => res.statusText);
+      // If Supabase lacks an optional column (e.g. unmigrated 003 column), strip it and retry safely
+      const missingColMatch = res.status === 400 && txt.includes('PGRST204')
+        ? txt.match(/Could not find the ['"]([a-zA-Z0-9_]+)['"] column/)
+        : null;
+      if (missingColMatch) {
+        const missingCol = missingColMatch[1];
+        stripped.push(missingCol);
+        payloadRows = payloadRows.map(r => {
+          const copy = { ...r };
+          delete copy[missingCol];
+          return copy;
+        });
+        continue;
+      }
+
       throw new Error(`Supabase upload failed for ${table} (${res.status}): ${txt}`);
     }
-    return { uploaded: rows.length, skippedHttp: false };
+
+    throw new Error(`Supabase upload failed for ${table}: exceeded schema retry attempts (${stripped.join(', ')})`);
   }
 
   async syncIncremental({ dryRun = false } = {}) {
@@ -225,26 +357,39 @@ class SyncService {
     const perTable = {};
 
     for (const table of SYNC_TABLES) {
-      let rows = [];
-      try {
-        rows = await this.fetchModifiedLocalRows(table);
-      } catch {
-        rows = [];
-      }
+      perTable[table] = 0;
+      const seenIds = new Set();
+      let batches = 0;
 
-      if (rows.length > 0 && !dryRun && cfg.endpoint && !cfg.endpoint.includes('.example.com')) {
-        await this.uploadBatchToSupabase(cfg, table, rows);
-      }
+      while (batches < 500) {
+        batches += 1;
+        let rows = [];
+        try {
+          rows = await this.fetchModifiedLocalRows(table, seenIds);
+        } catch {
+          rows = [];
+        }
+        if (!rows.length) break;
 
-      if (rows.length > 0) {
-        await this.markRowsSynced(table, rows.map(r => r.id), now);
+        rows.forEach(r => seenIds.add(String(r.id)));
+        const shouldUpload = !dryRun && cfg.endpoint && !cfg.endpoint.includes('.example.com');
+        if (shouldUpload) {
+          await this.uploadBatchToSupabase(cfg, table, rows);
+        }
+        if (!dryRun) {
+          await this.markRowsSynced(table, rows.map(r => r.id), now);
+        }
+        perTable[table] += rows.length;
+        synced += rows.length;
+
+        if (rows.length < 200) break;
       }
-      perTable[table] = rows.length;
-      synced += rows.length;
     }
 
-    cfg.lastSync = now;
-    this.writeConfig(cfg);
+    if (!dryRun) {
+      cfg.lastSync = now;
+      this.writeConfig(cfg);
+    }
     this.onLog('Sync', `Incremental sync uploaded ${synced} modified record(s)`);
     return { ok: true, synced, perTable, lastSync: now };
   }
